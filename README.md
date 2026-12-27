@@ -13,6 +13,10 @@ pytest
 desk snapshot take && desk calibrate
 desk goal run G-002
 desk status
+desk-quant brief G-004   # what the quant seat would see next (in-sample results only)
 ```
+
+The quant seat (`quant/`) proposes the next strategy version for goals listed in `quant/config.yaml`, under each
+goal's trial budget. It sits outside the engine hash and cannot change how anything is scored.
 
 MIT licensed.

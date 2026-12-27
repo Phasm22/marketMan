@@ -21,9 +21,13 @@ dev = ["pytest>=8.0"]
 
 [project.scripts]
 desk = "desk.cli:main"
+desk-quant = "quant.seat:main"
 
 [tool.setuptools.packages.find]
-include = ["desk*"]
+include = ["desk*", "quant*"]
+
+[tool.setuptools.package-data]
+quant = ["PROMPT.md", "config.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

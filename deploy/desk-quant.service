@@ -1,0 +1,8 @@
+[Unit]
+Description=Paper desk quant seat: propose and test the next strategy version for G-004
+After=desk-daily.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/marketMan/.venv/bin/desk-quant run G-004
+TimeoutStartSec=30min

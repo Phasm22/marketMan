@@ -1,0 +1,11 @@
+id: G-004
+title: Auto-quant on nine ETFs
+hypothesis: A cloud quant seat that sees only in-sample results can find, within ten trials, a long-only daily rule on nine liquid ETFs that beats matched random timing and is worth leaving SPY.
+strategy: strategies/G-004-trial-01.yaml
+claimed_edge_bps: 20
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 10
