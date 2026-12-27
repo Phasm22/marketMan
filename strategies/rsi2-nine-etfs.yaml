@@ -1,0 +1,19 @@
+name: RSI2 mean reversion, nine ETFs
+universe:
+  - {symbol: SPY, reason: Broad US market index}
+  - {symbol: QQQ, reason: Nasdaq 100 index}
+  - {symbol: IWM, reason: US small cap index}
+  - {symbol: TLT, reason: Long duration US Treasuries}
+  - {symbol: GLD, reason: Gold exposure}
+  - {symbol: EFA, reason: Developed markets outside North America}
+  - {symbol: XLE, reason: US energy sector}
+  - {symbol: XLF, reason: US financial sector}
+  - {symbol: XLK, reason: US technology sector}
+indicators:
+  rsi2: {fn: rsi, args: [2]}
+  sma200: {fn: sma, args: [200]}
+  sma5: {fn: sma, args: [5]}
+entry: rsi2 < 10 and close > sma200
+exits:
+  signal: close > sma5
+  max_days: 10
