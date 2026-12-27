@@ -154,3 +154,70 @@ def test_retry_after_is_honored():
     clock = SimpleNamespace(time=lambda: datetime(2026, 12, 28, 22, tzinfo=timezone.utc).timestamp(), sleep=waits.append)
     assert set(data.fetch(['SPY'], Session(), clock)['symbols']) == {'SPY', '^IRX'}
     assert waits == [45, 2]
+
+
+def tiingo_rows(days, closes, split=None, div=None):
+    return [{'date': f'{d}T00:00:00.000Z', 'open': c, 'high': c + 1, 'low': c - 1, 'close': c, 'volume': 100,
+             'divCash': div[1] if div and div[0] == d else 0.0, 'splitFactor': split[1] if split and split[0] == d else 1.0}
+            for d, c in zip(days, closes)]
+
+
+def test_tiingo_raw_bars_become_split_adjusted():
+    now = datetime(2026, 12, 28, 22, tzinfo=timezone.utc).timestamp()
+    rows = tiingo_rows(['2026-12-22', '2026-12-23', '2026-12-24'], [200., 101., 102.], split=('2026-12-23', 2.0), div=('2026-12-22', 1.0))
+    raw = data.normalize_tiingo(rows + tiingo_rows(['2026-12-29'], [1.]), now)  # 12-29 is after the cutoff
+    assert [b[0] for b in raw['bars']] == ['2026-12-22', '2026-12-23', '2026-12-24']
+    assert raw['bars'][0][1:] == [100., 100.5, 99.5, 100., 200]
+    assert raw['dividends'] == [['2026-12-22', 0.5]] and raw['splits'] == [['2026-12-23', 2.0]]
+
+
+def refusing(rows, calls):
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append(url)
+            if 'tiingo' in url:
+                assert kwargs['params']['token'] == 'test-token'
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: rows)
+            if 'SPY' in url:
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'chart': {'result': [yahoo()]}})
+            raise data.requests.HTTPError('429 synthetic refusal')
+    return Session()
+
+
+def test_yahoo_refusal_splices_only_new_tiingo_days(monkeypatch):
+    monkeypatch.setenv('TIINGO_API_KEY', 'test-token')
+    clock = SimpleNamespace(time=lambda: datetime(2026, 12, 28, 22, tzinfo=timezone.utc).timestamp(), sleep=lambda s: None)
+    old = {'bars': [['2026-12-22', 50., 51., 49., 50., 7], ['2026-12-23', 52., 53., 51., 52., 8]], 'dividends': [['2026-12-22', .2]], 'splits': []}
+    irx = {'bars': [['2026-12-23', 3.6, 3.6, 3.6, 3.6, 0]], 'dividends': [], 'splits': []}
+    data.save({'symbols': {'QQQ': old, 'TLT': old, '^IRX': irx}})
+    # Tiingo's old prints differ (99 on 12-22) and must not leak into history; 12-23 meets Yahoo exactly.
+    calls = []
+    rows = tiingo_rows(['2026-12-22', '2026-12-23', '2026-12-24', '2026-12-28'], [99., 52., 53., 54.])
+    result = data.fetch(['SPY', 'QQQ', 'TLT'], refusing(rows, calls), clock)
+    assert result['sources'] == {'QQQ': 'yahoo+tiingo', 'TLT': 'yahoo+tiingo', '^IRX': 'previous_snapshot'}
+    assert result['symbols']['QQQ']['bars'][:2] == old['bars']
+    assert [b[0] for b in result['symbols']['QQQ']['bars'][2:]] == ['2026-12-24', '2026-12-28']
+    assert result['symbols']['^IRX'] == irx
+    yahoo_calls = [c for c in calls if 'yahoo' in c]
+    assert sum('QQQ' in c for c in yahoo_calls) == 8 and sum('TLT' in c for c in yahoo_calls) == 2  # backoff only once
+
+
+def test_splice_refuses_a_bad_seam_or_no_new_day(monkeypatch):
+    monkeypatch.setenv('TIINGO_API_KEY', 'test-token')
+    clock = SimpleNamespace(time=lambda: datetime(2026, 12, 28, 22, tzinfo=timezone.utc).timestamp(), sleep=lambda s: None)
+    old = {'bars': [['2026-12-23', 52., 53., 51., 52., 8]], 'dividends': [], 'splits': []}
+    data.save({'symbols': {'QQQ': old, '^IRX': old}})
+    with pytest.raises(data.DataMissing, match='does not meet'):
+        data.fetch(['SPY', 'QQQ'], refusing(tiingo_rows(['2026-12-23', '2026-12-24'], [55., 56.]), []), clock)
+    with pytest.raises(data.DataMissing, match='no session after'):
+        data.fetch(['SPY', 'QQQ'], refusing(tiingo_rows(['2026-12-23'], [52.]), []), clock)
+    # A split after the last snapshot rescales the kept history instead of breaking the seam.
+    spliced = data.splice(old, data.normalize_tiingo(tiingo_rows(['2026-12-23', '2026-12-24'], [52., 26.5], split=('2026-12-24', 2.0)), clock.time()))
+    assert spliced['bars'][0][1:] == [26., 26.5, 25.5, 26., 16] and spliced['splits'] == [['2026-12-24', 2.0]]
+
+
+def test_no_tiingo_key_keeps_the_old_failure(monkeypatch):
+    monkeypatch.delenv('TIINGO_API_KEY', raising=False)
+    clock = SimpleNamespace(time=lambda: datetime(2026, 12, 28, 22, tzinfo=timezone.utc).timestamp(), sleep=lambda s: None)
+    with pytest.raises(data.DataMissing, match='3 retries'):
+        data.fetch(['SPY', 'QQQ'], refusing([], []), clock)

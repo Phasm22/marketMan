@@ -5,6 +5,8 @@ StartLimitBurst=4
 
 [Service]
 Type=oneshot
+# Tiingo key for the fallback feed (TIINGO_API_KEY=); without it a Yahoo refusal just waits for the retry.
+EnvironmentFile=-%h/.config/desk/tiingo.env
 ExecStart=/usr/bin/python3 %h/marketMan/deploy/desk-daily
 TimeoutStartSec=30min
 # 3 = Yahoo has no finished bar yet or refused us; try again later the same evening.
