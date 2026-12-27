@@ -1,20 +1,96 @@
-"""`desk` command line. Subcommands arrive card by card (docs/desk/SPEC.md, Build plan)."""
-
-from __future__ import annotations
-
+"""Paper desk command line; failures are explicit and nonzero."""
 import argparse
+import json
 import sys
 
-from . import __version__
+from . import __version__, data, evaluate, forward, goals, report
+from .common import ROOT
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="desk", description="Paper-only trading desk")
-    parser.add_argument("--version", action="version", version=f"desk {__version__}")
-    parser.parse_args(argv)
-    parser.print_help()
-    return 2
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='desk', description='Paper-only trading desk')
+    parser.add_argument('--version', action='version', version=f'desk {__version__}')
+    parser.add_argument('--goals-dir', default=str(ROOT/'goals'))
+    commands = parser.add_subparsers(dest='command')
+    snapshot = commands.add_parser('snapshot').add_subparsers(dest='action', required=True)
+    snapshot.add_parser('take')
+    snapshot.add_parser('show').add_argument('snapshot', nargs='?')
+    goal = commands.add_parser('goal').add_subparsers(dest='action', required=True)
+    goal.add_parser('run').add_argument('goal')
+    iterate = goal.add_parser('iterate')
+    iterate.add_argument('goal')
+    iterate.add_argument('--strategy', required=True)
+    retire = goal.add_parser('retire')
+    retire.add_argument('goal')
+    retire.add_argument('--reason', required=True)
+    commands.add_parser('daily').add_argument('--jobs', type=int, choices=[1, 2], default=1)
+    commands.add_parser('calibrate').add_argument('--snapshot')
+    commands.add_parser('status')
+    scorecard = commands.add_parser('scorecard').add_mutually_exclusive_group()
+    scorecard.add_argument('--json', action='store_true')
+    scorecard.add_argument('--md', action='store_true')
+    commands.add_parser('replay').add_argument('run_id')
+    # Accept the global option on either side of the subcommand.
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    for i, arg in enumerate(args_list):
+        if arg.startswith('--goals-dir='):
+            args_list = [arg] + args_list[:i] + args_list[i+1:]
+            break
+        if arg == '--goals-dir' and i+1 < len(args_list):
+            args_list = args_list[i:i+2] + args_list[:i] + args_list[i+2:]
+            break
+    args = parser.parse_args(args_list)
+    if not args.command:
+        parser.print_help()
+        return 2
+    try:
+        if args.command == 'daily':
+            output = forward.daily(args.goals_dir, args.jobs)
+            print(json.dumps(output, sort_keys=True, allow_nan=False))
+            for error in output['errors']:
+                print(f"desk: {error['goal'] or 'data'}: {error['message']}", file=sys.stderr)
+            return max([0]+[e['code'] for e in output['errors']])
+        if args.command in ('status', 'scorecard'):
+            card = report.scorecard(args.goals_dir)
+            output = report.markdown(card) if args.command == 'status' or args.md else card
+        elif args.command == 'snapshot':
+            if args.action == 'take':
+                symbols = {'SPY'}
+                for goal in goals.load_all(args.goals_dir):
+                    symbols.update(goals.selected(goal, goals.history(goal.id)).symbols)
+                output = {'snapshot': data.save(data.fetch(symbols))}
+            else:
+                identity = args.snapshot or data.latest()
+                snapshot = data.load(identity)
+                output = {'snapshot': identity, 'session': data.last_date(snapshot), 'symbols': sorted(snapshot['symbols'])}
+        elif args.command == 'goal':
+            goal = next((g for g in goals.load_all(args.goals_dir) if g.id == args.goal), None)
+            if goal is None:
+                raise ValueError(f'unknown goal {args.goal}')
+            if args.action == 'run':
+                output = goals.run_goal(goal)
+            elif args.action == 'iterate':
+                goals.iterate(goal, args.strategy)
+                output = {'goal': goal.id, 'event': 'iterate'}
+            else:
+                goals.retire(goal, args.reason)
+                output = {'goal': goal.id, 'event': 'retired'}
+        elif args.command == 'calibrate':
+            output = result = goals.calibrate(args.snapshot or data.latest())
+            print(json.dumps(output, sort_keys=True, allow_nan=False))
+            return 0 if result['passed'] else 1
+        else:
+            output = {'replay': goals.replay(args.run_id), 'exact': True}
+        print(output if isinstance(output, str) else json.dumps(output, sort_keys=True, allow_nan=False))
+        return 0
+    except Exception as exc:
+        code = 3 if isinstance(exc, data.DataMissing) else 1
+        if args.command == 'daily':
+            print(json.dumps({'snapshot': None, 'session': None, 'goals': 0, 'transitions': [],
+                              'errors': [{'goal': None, 'message': str(exc), 'code': code}]}))
+        print(f'desk: {exc}', file=sys.stderr)
+        return code
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main())

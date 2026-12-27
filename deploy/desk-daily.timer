@@ -1,0 +1,9 @@
+[Unit]
+Description=Paper desk, weekdays after the US close
+
+[Timer]
+OnCalendar=Mon..Fri 16:47 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

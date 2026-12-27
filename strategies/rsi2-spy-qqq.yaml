@@ -1,0 +1,12 @@
+name: RSI2 mean reversion, SPY and QQQ
+universe:
+  - {symbol: SPY, reason: Broad US market index}
+  - {symbol: QQQ, reason: Nasdaq 100 index for a second liquid sleeve}
+indicators:
+  rsi2: {fn: rsi, args: [2]}
+  sma200: {fn: sma, args: [200]}
+  sma5: {fn: sma, args: [5]}
+entry: rsi2 < 10 and close > sma200
+exits:
+  signal: close > sma5
+  max_days: 10

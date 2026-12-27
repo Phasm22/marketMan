@@ -1,16 +1,18 @@
 # marketMan → desk
 
-A paper-only trading desk. Each goal is a hypothesis scored against what it has to beat: buy and hold, an
-exposure-matched hold, a matched random-entry null, drawdown and an overfit guard, all after costs. Several goals
-run at once, each with its own ledger of runs, and every number traces back to a run id that `desk replay`
-reproduces. No live broker, no real orders.
+A paper-only trading desk. Each goal is a hypothesis that has to answer two questions after costs: do its entries beat
+random timing on the same symbols, and is it worth leaving an index fund for? Several goals run at once, and every number
+traces to a run id that `desk replay` reproduces. The evaluator has to pass its own controls before any verdict counts.
+No live broker, no real orders.
 
 Design: [docs/desk/SPEC.md](docs/desk/SPEC.md). The 2025 signal generator lives in [legacy/](legacy/).
 
 ```bash
 pip install -e ".[dev]"
 pytest
-desk --help
+desk snapshot take && desk calibrate
+desk goal run G-002
+desk status
 ```
 
 MIT licensed.
