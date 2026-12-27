@@ -85,6 +85,7 @@ G-002's holdout (2022 on) was not looked at. Code: `docs/desk/pressure/`.
 | Constant 4% cash | adds 3%/yr to a mostly-cash strategy in 2014-2021 | Actual T-bill rate |
 | Git sha in the run key | the daily job's own commits would invalidate every cached run and block replay | Key on a hash of the engine code |
 | Stooq fallback | now behind a JavaScript bot check | Dropped. Yahoo refuses a fake browser name (429) and serves `marketMan-desk/0.1`: 40 of 40 back-to-back requests. A refused run exits 3 and retries up to three times that evening |
+| Tiingo as a second source | vendors agree to 0.01% over the last year but differ by up to 5% on old prints (XLE, XLK opens up to 9%); XLF's 2016 XLRE spin-off is a split at Yahoo, a dividend at Tiingo | Fallback only, spliced: when Yahoo refuses after its retries, keep the last snapshot's Yahoo history and append only newer Tiingo days, refusing a seam that differs by more than 0.5%. ^IRX reuses the last snapshot's rate. The snapshot records `sources`. No new day from either source still exits 3 for the evening retry. Key: `~/.config/desk/tiingo.env` |
 | Missed evenings | a run that skipped ten sessions ends with the same book and numbers as one that saw every day | None needed: every fetch carries full history |
 | Controls proved little | one seeded random strategy is one draw; buy and hold has no valid clones | Controls test pass **rates** |
 
