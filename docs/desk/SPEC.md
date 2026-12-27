@@ -1,6 +1,6 @@
 # Paper trading desk: spec
 
-2026-12-27 · TJ + Claude Code · repo `Phasm22/marketMan` (base `dev`) · built by Codex through the coder loop, board `marketman-code`
+2026-12-27 · TJ + Claude Code · repo `Phasm22/marketMan` (base `dev`) · engine built by Codex
 
 ## What this is
 
@@ -18,7 +18,7 @@ if it meant something else):
 
 - **Every seat has one narrow job and a typed output.** No seat reasons end to end. An LLM's open reasoning is
   compiled ahead of time into a strategy spec (YAML, schema-validated). The engine executes it.
-- **The path from data to trade is pure code.** Given the same snapshot, strategy hash and git sha, a run gives
+- **The path from data to trade is pure code.** Given the same snapshot, strategy hash and engine hash, a run gives
   byte-identical results. `desk replay <run_id>` proves it, and CI checks it.
 - **The desk is a model, not a chat.** Strategies, goals, runs and verdicts are data. Anything an agent says
   about performance has to point at a run id.
@@ -27,54 +27,106 @@ if it meant something else):
 
 Win rate is reported but never decides anything. A random entry on SPY wins about 65% of 10-day holds, and a
 take-profit/no-stop rule can win 77% on RKLB while losing money per trade (measured 2026-12-27, 10y daily bars).
-A goal passes only if it clears all of its bars, after costs, on the same window and with the same capital:
 
-| Bar | Question it answers | Default criterion |
+A goal answers two separate questions, both after costs, on the same window and with the same capital:
+
+**1. Is there an edge?** Measured with idle money in cash, so only the trades count.
+
+| Gate | Stage | Criterion |
 |---|---|---|
-| **Buy and hold** (SPY total return, proxy for FXAIX/VOO) | Is this better than what TJ already does? | Sharpe ≥ benchmark Sharpe **and** CAGR ≥ benchmark CAGR minus the goal's allowed give-up (default 0) |
-| **Exposure-matched hold** | Did it win only by holding cash in a crash? | beats benchmark scaled to the strategy's average exposure, plus cash yield on the rest |
-| **Matched random null** | Is it skill, or just the base rate? | total return above the 95th percentile of 1,000 random-entry clones (same symbols, same number of trades, same holding-period distribution, seeded) |
-| **Drawdown** | Can TJ actually hold it? | max drawdown ≤ benchmark max drawdown × the goal's ratio (default 1.0) |
-| **Overfit guard** | Will it survive data it hasn't seen? | holdout Sharpe ≥ 50% of in-sample Sharpe, and the bar rises with every trial (below) |
-| **Sibling goal** (optional) | Does an added feature (news, a filter) earn its place? | beats the same strategy without the feature, on every bar above |
+| **Matched random null** | in_sample | total return above the `1 - 0.05 / trial_budget` percentile of random-entry clones (same symbols, trade count and holding periods, seeded). Budget 10 means the 99.5th |
+| **Fresh data** | holdout | above the 95th percentile of the same null, rebuilt inside the holdout window |
+| **Still behaving** | paper_forward | ≥ 60 trading days **and** ≥ 30 closed trades, mean trade excess no worse than the one-sided 5% limit of its in-sample distribution, no kill switch, no signal drift |
 
-Costs default to 5 bps of slippage per side, plus a next-open fill (signals on today's close, fill at tomorrow's
-open). A goal can make them stricter, never looser.
+**2. Is it worth leaving the index for?** Measured on the holdout with the goal's `idle` setting.
 
-**Trial adjustment.** Each new strategy version under a goal is one trial. The required null percentile is
-`1 - 0.05 / trials` (trial 1: 95th, trial 5: 99th, trial 20: 99.75th), so iterating a hundred tweaks in-sample
-can't manufacture a pass. The trial count is in every verdict.
+| Bar | Criterion |
+|---|---|
+| **Sharpe** | ≥ SPY total return (proxy for FXAIX/VOO) |
+| **CAGR** | ≥ SPY minus the goal's allowed give-up (default 0) |
+| **Drawdown** | ≤ SPY's max drawdown × the goal's ratio (default 1.1) |
+| **Sibling** (optional) | beats the same strategy without the added feature, on every gate and bar |
 
-**Holdout burn.** Each strategy hash gets one holdout evaluation. A goal gets at most 3 holdout evaluations in
-total. After that it passes or fails on what it has.
+`idle: benchmark` (default) parks unused money in SPY, which is what TJ's money does anyway. `idle: cash` earns the
+actual 13-week T-bill rate (`^IRX`, in the snapshot), never a constant.
+
+Final states: `passed` (both), `edge_only` (1 but not 2), `failed` (not 1). The exposure-matched hold, win rate and
+payoff are reported, never decide.
+
+**Costs.** 5 bps per side by default, stricter allowed, looser not. Parking idle money in SPY pays costs on that leg too.
+
+**Trials.** A goal declares its `trial_budget` up front and every trial is judged at `0.05 / trial_budget`. The null uses
+at least `20 × trial_budget / 0.05` clones, so the tail is resolved. When the budget is spent, the goal is done.
+
+**Holdout burn.** One holdout evaluation per strategy, at most 3 per goal. The scorecard also shows desk-wide holdout
+looks and expected lucky in-sample passes (the sum of `0.05 / trial_budget` over all trials), because goals share the same history.
+
+**Time to answer.** Every goal shows how many trades and years it needs to detect its claimed edge (95% confidence, 80%
+power). A goal that needs 20 years says so before it starts.
+
+**Universe honesty.** Symbols carry a one-line reason they were chosen. Single stocks picked today are flagged `hindsight`:
+question 2 is then reported and can't pass, because random timing on NVDA/AAPL/MSFT beats SPY's CAGR 99% of the time.
+
+## Pressure test, 2026-12-27
+
+The first version of these bars was prototyped on real data and attacked with strategies whose true edge was planted.
+G-002's holdout (2022 on) was not looked at. Code: `docs/desk/pressure/`.
+
+| Finding | Measured | Change |
+|---|---|---|
+| Nothing could pass | 0 of 400 strategies passed in-sample, holdout and a 60-day forward, even with 80 bps/trade planted | Two questions, forward tests behavior, not proof |
+| CAGR bar measured exposure | G-002 is invested 12% of the time; it needs about +130 bps/trade more to match SPY | Idle money parks in SPY |
+| 60-day forward was noise | full bars passed 1.5% with no edge and 12% with 80 bps | Forward gate is "consistent with its backtest", with a trade minimum |
+| Trial rule leaked | `1 - 0.05/trials` gives 17% false in-sample passes after 20 trials and 23% after 100 | Fixed budget, held at 5% |
+| Concurrent goals leak | 20 no-edge goals, one trial each: 64% chance one clears the in-sample null | Holdout must also pass; luck is counted desk-wide |
+| Sharpe-halving guard | SPY fails it against itself in 26% of windows | Null rebuilt inside the holdout |
+| Kill switch hair trigger | SPY with 10 bps/day of noise is killed 25% of the time, median day 2 | 5% floor |
+| Snapshot hash unstable | Yahoo's adjusted close differed on 25% of SPY rows between two fetches minutes apart, and every dividend rewrites all history | Hash raw bars + dividends + splits, adjust ourselves (matches Yahoo to 0.01 bp) |
+| Constant 4% cash | adds 3%/yr to a mostly-cash strategy in 2014-2021 | Actual T-bill rate |
+| Git sha in the run key | the daily job's own commits would invalidate every cached run and block replay | Key on a hash of the engine code |
+| Stooq fallback | now behind a JavaScript bot check | Dropped; a failed fetch exits 3 and retries |
+| Controls proved little | one seeded random strategy is one draw; buy and hold has no valid clones | Controls test pass **rates** |
+
+End to end, revised gates (question 1 and 2 together, nine ETFs, 400 strategies per row):
+
+| Planted edge per trade | First version passes | Revised: edge found | Revised: beats the index |
+|---|---|---|---|
+| 0 bps | 0% | 0.3% | 0% |
+| 10 bps | 0% | 0.5% | 0% |
+| 20 bps | 0% | 9% | 5% |
+| 40 bps | 0% | 73% | 72% |
+| 80 bps | 0% | 94% | 94% |
+
+Breadth is what makes a goal answerable: at 40 bps, SPY+QQQ alone finds the edge 17% of the time, nine ETFs 73%.
 
 ## Objects
 
 | Object | Where | Identity | Contents |
 |---|---|---|---|
-| **Snapshot** | data `~/.local/state/desk/snapshots/`, manifest in git `snapshots/*.json` | sha256 of the normalized bars | symbols, date range, source, adjusted daily OHLCV |
-| **Strategy** | `strategies/*.yaml` | `S-<sha8>` of the canonical YAML | universe, indicators (fixed library), entry expression, exits (target, stop, ATR trail, time stop, signal exit), sizing, limits |
-| **Goal** | `goals/G-NNN-slug.yaml` | `G-NNN` | hypothesis (one sentence), strategy refs, universe, bars to beat (table above, overridable), costs, windows (in-sample, holdout, forward start), trial budget, stage, status |
-| **Run** | append-only `~/.local/state/desk/ledger.jsonl`, plus `runs/<run_id>.json` committed by the daily job | `R-<ulid>` | goal, stage, strategy hash, snapshot hash, git sha, seed, every metric, every baseline metric, verdict per bar, trial number |
-| **Paper book** | `~/.local/state/desk/books/<goal>.jsonl` | per goal | fills, positions and cash for the forward stage. Goals never share a book |
+| **Snapshot** | `~/.local/state/desk/snapshots/` | sha256 of raw daily bars + dividends + splits | symbols, range, source, OHLCV, events, T-bill rate. Only finished sessions |
+| **Strategy** | `strategies/*.yaml` | `S-<sha8>` of the canonical YAML | indicators (fixed library), entry expression, exits (signal, target, stop, ATR trail, time). All signals on the close, all fills at the next open, equal sleeve per symbol |
+| **Goal** | `goals/G-NNN-slug.yaml` | `G-NNN` | hypothesis, strategy, universe + reason, claimed edge, idle, costs, windows, trial budget |
+| **Run** | append-only `~/.local/state/desk/ledger.jsonl` | `R-<sha12>` of its key | goal, stage, trial, strategy, snapshot and engine hashes, seed, metrics, baselines, verdicts; git sha and time as notes outside the compared payload |
+| **Paper book** | `~/.local/state/desk/books/<goal>.jsonl` | per goal | append-only fills as seen on the day |
+
+Run records stay on palindrome. The repo is public and the daily job never pushes to it.
 
 ## Goal lifecycle (several goals run at once, each on its own)
 
 ```
-draft ──▶ in_sample ──▶ holdout ──▶ paper_forward (≥ 60 trading days) ──▶ passed
-   │           │            │               │
-   └───────────┴────────────┴───────────────┴──▶ failed (reason = the bar(s) it missed, with run ids)
-                                                 retired (TJ stopped it)
+draft ──▶ in_sample ──▶ holdout ──▶ paper_forward ──▶ passed | edge_only
+              │            │               │
+              └────────────┴───────────────┴──▶ failed (the gate it missed, with run ids) · retired (TJ stopped it)
 ```
 
-- Every transition is a run with a verdict. Stages only move forward; a new strategy version re-enters at `in_sample`
-  as the next trial.
-- Runs are idempotent, keyed by (goal, stage, strategy hash, snapshot hash, git sha), so re-running returns the
-  cached run.
-- Concurrency: one process per goal, one file lock per goal, at most 2 at once (shared box). Goals never read
-  each other's state, except that a sibling bar reads the sibling goal's latest run.
-- The daily timer runs after the US close. It snapshots the day's bars, advances every `paper_forward` goal,
-  writes the scorecard, and pushes only on a stage change (passed, failed). It runs in `background.slice`.
+- Every transition is a run with a verdict. A new strategy version re-enters at `in_sample` as the next trial.
+- Runs are idempotent, keyed by (goal, stage, strategy, snapshot, engine hash).
+- Holdout and forward use the strategy frozen at that point.
+- One file lock per goal, at most 2 at once. Goals never read each other's books.
+- **Signal drift:** each day the frozen strategy is re-run from its forward start. A past fill that changes date, symbol or
+  side, or moves more than 10 bps after splits, is an error: the data was revised or the engine peeked.
+- **Kill switch:** forward drawdown above the larger of 5% and 1.5× SPY's over the same days.
+- The daily timer runs after the US close in `background.slice` and notifies only on a stage change or an error.
 
 ## Seats and model placement
 
@@ -83,7 +135,7 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward (≥ 60 trad
 | Clerk | fetch daily bars, normalize, hash, snapshot | none | deterministic · rejected: Alpaca market data (needs an account and keys for no gain on daily bars) |
 | Quant | propose the next strategy version for a goal from its ledger | cloud, outside the trade path: TJ, Claude Code or Codex via a card, output must validate against the DSL schema | open reasoning belongs in the cloud · rejected: local model (not narrow, no golden set) and an in-loop auto-quant (overfits; phase 2, under the trial budget) |
 | Backtester | run a strategy on a snapshot | none | must replay exactly |
-| Risk | position and exposure limits, cost model, per-goal kill switch at 1.5× the benchmark drawdown in forward | none | rules, not judgment |
+| Risk | position and exposure limits, cost model, per-goal kill switch in forward | none | rules, not judgment |
 | Trader | turn signals into paper fills at the next open | none | rejected: Alpaca paper in v1 (extra hop and keys; optional adapter later behind the same interface) |
 | Scorekeeper | verdicts, ledger, scorecard JSON + markdown | none | |
 | Analyst (marketMan news) | headline → per-symbol, per-day sentiment feature in {-1, 0, 1, unsure} | local `qwen2.5:14b` under `LOCAL-TASK-CONTRACT.md` (golden set + eval before use) | narrow, high-volume, repeatable · rejected: cloud (cost per headline) and using it as a signal (11-05 decision). It is a feature that has to win a sibling goal |
@@ -91,34 +143,28 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward (≥ 60 trad
 
 ## Seed goals
 
-- **G-000 negative control.** Random entries on SPY. It must **fail** the null bar. If it passes, the evaluator is broken. Runs in CI.
-- **G-001 positive control.** Buy and hold SPY. It must **tie** the benchmark (excess within ±0.1%/yr). Runs in CI.
-- **G-002 first swing goal.** RSI(2) mean reversion on SPY and QQQ: buy when RSI(2) < 10 and the close is above SMA(200), exit when the close is above SMA(5) or after 10 days. This is a well-known public rule, used as the first honest test of the bars. TJ replaces or adds his own rules as G-003+.
-- **G-010 news sibling** (phase 2). G-002 plus a news filter. It has to beat G-002.
+- **Controls** (`desk calibrate`, in CI and at every deploy). No-edge strategies must clear the 95th-percentile null 2-8% of
+  the time, strategies with 80 bps/trade planted at least 80%, and buy and hold must tie SPY within 0.1%/yr. If one breaks, no verdict counts.
+- **G-002 first swing goal.** RSI(2) mean reversion on SPY and QQQ: buy when RSI(2) < 10 and the close is above SMA(200),
+  exit when the close is above SMA(5) or after 10 days.
+- **G-003 the same rule with breadth.** G-002's rule on nine ETFs, because two symbols can't answer in a useful time.
+- **G-010 news sibling** (phase 2). The better of the two plus a news filter. It has to beat its sibling.
 
 ## Surfaces
 
-- CLI: `desk goal new|run|iterate|retire`, `desk status`, `desk replay <run_id>`, `desk scorecard --json|--md`.
+- CLI: `desk goal run|iterate|retire`, `desk daily`, `desk calibrate`, `desk status`, `desk replay <run_id>`, `desk scorecard --json|--md`.
 - Scorecard view on Palindrome views, published by the daily job: one row per goal with stage, trials, each bar
   passed or missed, and run ids.
 - Hermes (phase 2): a read-only `desk.status` capability, so "how are my goals" reads the ledger and not the chat's memory.
 
-## Build plan (each card is one PR to `dev`, built by Codex)
+## Build
 
-Owner-side first (the gate refuses `.github/**`, `deploy/**`, `pyproject.toml`): Claude Code moves the old code to
-`legacy/` and adds `desk/` with a pyproject, a pytest CI and this spec.
+Codex wrote the engine from this spec; Claude Code reviewed it and checked it against the independent pressure-test
+prototype. `deploy/` holds the user service and timer.
 
-1. **Clerk + snapshots.** Yahoo chart adapter (unofficial endpoint, personal use, polite pacing) with a Stooq fallback; normalized bars; hash; manifest; fixture snapshot for tests.
-2. **DSL + engine.** Strategy schema, indicator library, daily engine, next-open fills, costs, limits; determinism test (same inputs give the same bytes).
-3. **Baselines + metrics.** Buy and hold, exposure-matched, matched random null (seeded), CAGR, Sharpe, max drawdown, expectancy, win rate and payoff (informational).
-4. **Goals + ledger + verdicts.** Goal schema, trial adjustment, holdout burn, append-only ledger, run ids; G-000 and G-001 controls in CI.
-5. **Runner + paper forward.** Idempotent runs, per-goal locks, parallelism cap, paper books, kill switch, `desk status`.
-6. **Scorecard.** JSON + markdown output for the view; `desk replay`.
-
-After 6: Claude Code adds `deploy/` (daily service + timer, owner-side), registers it in `apply-priorities`, deploys, and runs G-000, G-001 and G-002 through the real path.
 Phase 2: news analyst under the local contract, G-010, Hermes `desk.status`, auto-quant under the trial budget.
 
 ## Done means
 
-G-000 fails, G-001 ties and G-002 gets a verdict, all from the live timer on palindrome. The scorecard view
-shows every bar with run ids, and `desk replay` reproduces a run exactly.
+The controls hold, and G-002 and G-003 have verdicts from the live service on palindrome. The scorecard view shows every
+gate with run ids, and `desk replay` reproduces a run exactly.
