@@ -51,7 +51,7 @@ def fetch(symbols, session=None, clock=time):
     output = {}
     for i, symbol in enumerate(sorted(set(symbols) | {'^IRX'})):
         if i:
-            clock.sleep(1)
+            clock.sleep(2)
         error = None
         for attempt in range(4):
             for host in ('query1', 'query2'):
@@ -68,7 +68,9 @@ def fetch(symbols, session=None, clock=time):
             if symbol in output:
                 break
             if attempt < 3:
-                clock.sleep((5, 20, 60)[attempt])  # Yahoo answers 429 to impatience
+                # Yahoo answers 429 to impatience: wait as long as it asks, within reason.
+                asked = str(getattr(getattr(error, 'response', None), 'headers', {}).get('Retry-After', ''))
+                clock.sleep(max((5, 20, 60)[attempt], min(int(asked), 300) if asked.isdigit() else 0))
         if symbol not in output:
             raise DataMissing(f'{symbol}: fetch failed after 3 retries: {error}')
     return {'symbols': output}

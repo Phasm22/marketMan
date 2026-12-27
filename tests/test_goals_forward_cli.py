@@ -202,6 +202,26 @@ def test_forward_sessions_book_replay(goal, passing_null, tmp_path):
     assert failed['errors'] and 'signal drift' in failed['errors'][0]['message']
 
 
+def test_refused_evenings_cost_nothing(goal, passing_null, tmp_path, monkeypatch):
+    """A run that missed ten sessions ends with the same book and numbers as one that saw every day."""
+    full = synthetic(T=1020)
+    def upto(n):
+        cut = deepcopy(full)
+        for symbol in cut['symbols'].values():
+            symbol['bars'] = symbol['bars'][:n]
+        return cut
+    write_goal(tmp_path/'goals', goal)
+    ends = []
+    for name, days in (('every', [1000, *range(1001, 1021)]), ('gaps', [1000, 1003, 1013, 1020])):
+        monkeypatch.setenv('DESK_STATE', str(tmp_path/name))
+        goals.record({'type': 'calibration', 'engine_hash': goals.engine_hash(), 'passed': True})
+        for n in days:
+            assert not forward.daily(tmp_path/'goals', snapshot_id=data.save(upto(n)))['errors']
+        last = goals.history(goal.id)[-1]
+        ends.append(((state()/'books'/f'{goal.id}.jsonl').read_bytes(), last['id'], canonical(last)))
+    assert ends[0] == ends[1]
+
+
 def test_kill_switch_floor(panel, spec, goal):
     # With a near-flat SPY, a 4% drawdown survives; 6% does not.
     small = deepcopy(panel)

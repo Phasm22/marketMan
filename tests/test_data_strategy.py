@@ -87,7 +87,7 @@ def test_fetch_fallback_retry_and_symbol_spacing():
     result = data.fetch(['SPY', 'QQQ'], Session(), clock)
     assert set(result['symbols']) == {'SPY', 'QQQ', '^IRX'}
     assert 'query1' in calls[0][0] and 'query2' in calls[1][0]
-    assert sorted(sleeps) == [1, 1, 5]  # One backoff, two inter-symbol waits.
+    assert sorted(sleeps) == [2, 2, 5]  # One backoff, two inter-symbol waits.
     assert calls[0][1]['params']['period1'] == 0
     assert calls[0][1]['params']['events'] == 'div,splits'
     assert calls[0][1]['headers']['User-Agent'] == 'marketMan-desk/0.1'
@@ -140,3 +140,17 @@ def test_exact_tie_is_not_decided_by_float_noise():
     values = {'close': close, 'avg': average}
     result = {op: bool(expression(parse(f'avg {op} close', values), values)[0]) for op in ('>', '<', '>=', '<=', '==')}
     assert result == {'>': False, '<': False, '>=': True, '<=': True, '==': True}
+
+
+def test_retry_after_is_honored():
+    waits = []
+    class Session:
+        def get(self, url, **kwargs):
+            if 'SPY' in url and len([w for w in waits if w > 2]) == 0:
+                response = data.requests.Response()
+                response.status_code, response.headers['Retry-After'] = 429, '45'
+                return response
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'chart': {'result': [yahoo()]}})
+    clock = SimpleNamespace(time=lambda: datetime(2026, 12, 28, 22, tzinfo=timezone.utc).timestamp(), sleep=waits.append)
+    assert set(data.fetch(['SPY'], Session(), clock)['symbols']) == {'SPY', '^IRX'}
+    assert waits == [45, 2]

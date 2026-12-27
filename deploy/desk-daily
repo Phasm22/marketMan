@@ -3,6 +3,7 @@
 
 Exit code is the desk's (3 = data missing, systemd retries), or 1 if publishing or notifying failed.
 """
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -50,7 +51,7 @@ def page(card):
         {'value': str(len(goals)), 'label': 'goals'},
         {'value': str(count('paper_forward')), 'label': 'trading on paper', 'tone': 'info'},
         {'value': str(count('passed')), 'label': 'beat the index', 'tone': 'ok' if count('passed') else 'neutral'},
-        {'value': f"{card['expected_lucky_passes']:.2f}", 'label': 'lucky passes expected', 'note': f"{card['holdout_looks']} holdout looks"}]}]
+        {'value': f"{card['expected_lucky_passes']:.2f}", 'label': 'lucky passes expected', 'note': f"holdout looks: {card['holdout_looks']}"}]}]
     if not card['verdicts_valid']:
         blocks.append({'type': 'callout', 'tone': 'bad', 'title': 'Controls broken', 'text': 'The evaluator failed its own controls, so no verdict below counts.'})
     for goal in goals:
@@ -69,14 +70,14 @@ def page(card):
             text += f" Missed: {', '.join(missed)}."
         if years:
             text += f" Needs about {years:.0f} years of trades to prove its claimed edge."
-        blocks.append({'type': 'callout', 'tone': tone, 'title': verdict[0].upper()+verdict[1:], 'text': text})
+        blocks.append({'type': 'callout', 'tone': tone, 'title': verdict[0].upper()+verdict[1:] + (f" at {WORDS[run['stage']]}" if goal['stage'] == 'failed' else ''), 'text': text})
         rows = [[GATES[r['name']] + ('' if r['decides'] else ' (info)'), show(r, 'value'), show(r, 'required'), 'pass' if r['passed'] else 'miss']
                 for r in run['gates']+run['bars'] if r['name'] in GATES]
         blocks.append({'type': 'table', 'columns': [WORDS[run['stage']].capitalize(), 'Desk', 'Needs', 'Result'], 'rows': rows})
         points = run['equity']
         if len(points) > 2:
             blocks.append({'type': 'chart', 'kind': 'line', 'title': '$1 in the strategy (idle money in SPY) vs $1 in SPY',
-                           'x': [p['date'] for p in points], 'series': [
+                           'x': [date.fromisoformat(p['date']).strftime('%b %y') for p in points], 'series': [
                                {'name': 'Strategy', 'values': [round(p['strategy'], 3) for p in points]},
                                {'name': 'SPY', 'values': [round(p['spy'], 3) for p in points]}], 'unit': '$'})
         blocks.append({'type': 'details', 'label': f"{goal['id']} evidence", 'blocks': [{'type': 'kv', 'items': [
