@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""After the close: run the desk, refresh one scorecard view, push only on a stage change or an error.
+
+Exit code is the desk's (3 = data missing, systemd retries), or 1 if publishing or notifying failed.
+"""
+from datetime import date
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+REPO = Path(__file__).resolve().parents[1]
+STATE = Path(os.environ.get('DESK_STATE', '~/.local/state/desk')).expanduser()
+PLUGIN = Path.home()/'.hermes/plugins/palindrome-views'
+VIEWS = Path.home()/'.hermes/views'
+BASE = 'https://palindrome.taile4907b.ts.net:8445'
+WORDS = {'draft': 'not started', 'in_sample': 'in-sample', 'holdout': 'holdout', 'paper_forward': 'paper forward',
+         'passed': 'passed', 'edge_only': 'edge, not worth leaving the index', 'failed': 'failed', 'retired': 'retired'}
+GATES = {'matched_random_null': 'Beats random timing', 'sharpe': 'Sharpe vs SPY', 'cagr': 'CAGR vs SPY', 'drawdown': 'Max drawdown',
+         'sessions': 'Forward sessions', 'closed_trades': 'Closed trades', 'mean_trade_excess': 'Still behaving'}
+
+
+def desk(*args):
+    return subprocess.run([str(REPO/'.venv/bin/desk'), *args], capture_output=True, text=True, cwd=REPO)
+
+
+def pct(value, digits=1):
+    return '—' if value is None else f'{value*100:.{digits}f}%'
+
+
+def show(row, key):
+    value = row[key]
+    if value is None:
+        return '—'
+    if row['name'] in ('cagr', 'drawdown'):
+        return pct(value)
+    if row['name'] == 'matched_random_null':
+        return f'{value*100:.1f} pctile'
+    if row['name'] == 'mean_trade_excess':
+        return f'{value*1e4:.0f} bps'
+    return str(value) if isinstance(value, int) else f'{value:.2f}'
+
+
+def page(card):
+    goals = card['goals']
+    calibration = card['last_calibration'] or {}
+    count = lambda *stages: sum(g['stage'] in stages for g in goals)
+    blocks = [{'type': 'stats', 'items': [
+        {'value': str(len(goals)), 'label': 'goals'},
+        {'value': str(count('paper_forward')), 'label': 'trading on paper', 'tone': 'info'},
+        {'value': str(count('passed')), 'label': 'beat the index', 'tone': 'ok' if count('passed') else 'neutral'},
+        {'value': f"{card['expected_lucky_passes']:.2f}", 'label': 'lucky passes expected', 'note': f"holdout looks: {card['holdout_looks']}"}]}]
+    if not card['verdicts_valid']:
+        blocks.append({'type': 'callout', 'tone': 'bad', 'title': 'Controls broken', 'text': 'The evaluator failed its own controls, so no verdict below counts.'})
+    for goal in goals:
+        runs = [r for r in (goal['runs'][s] for s in ('paper_forward', 'holdout', 'in_sample')) if r]
+        blocks.append({'type': 'section', 'label': f"{goal['id']} · {goal['title']}"})
+        if not runs:
+            blocks.append({'type': 'text', 'md': f"{goal['hypothesis']} Not run yet."})
+            continue
+        run, stats = runs[0], runs[0]['metrics']
+        missed = [GATES.get(r['name'], r['name']) for r in run['gates'] if r['decides'] and not r['passed']]
+        tone = {'passed': 'ok', 'failed': 'bad', 'edge_only': 'warn'}.get(goal['stage'], 'warn' if missed else 'info')
+        verdict = 'trial missed its gate' if goal['status'] == 'failed_trial' else WORDS[goal['stage']]
+        years = (goal['time_to_answer'] or {}).get('years')
+        text = f"{goal['hypothesis']} Trial {goal['trials']['used']} of {goal['trials']['budget']}."
+        if missed and run['stage'] != 'paper_forward':
+            text += f" Missed: {', '.join(missed)}."
+        if years:
+            text += f" Needs about {years:.0f} years of trades to prove its claimed edge."
+        blocks.append({'type': 'callout', 'tone': tone, 'title': verdict[0].upper()+verdict[1:] + (f" at {WORDS[run['stage']]}" if goal['stage'] == 'failed' else ''), 'text': text})
+        rows = [[GATES[r['name']] + ('' if r['decides'] else ' (info)'), show(r, 'value'), show(r, 'required'), 'pass' if r['passed'] else 'miss']
+                for r in run['gates']+run['bars'] if r['name'] in GATES]
+        blocks.append({'type': 'table', 'columns': [WORDS[run['stage']].capitalize(), 'Desk', 'Needs', 'Result'], 'rows': rows})
+        points = run['equity']
+        if len(points) > 2:
+            blocks.append({'type': 'chart', 'kind': 'line', 'title': '$1 in the strategy (idle money in SPY) vs $1 in SPY',
+                           'x': [date.fromisoformat(p['date']).strftime('%b %y') for p in points], 'series': [
+                               {'name': 'Strategy', 'values': [round(p['strategy'], 3) for p in points]},
+                               {'name': 'SPY', 'values': [round(p['spy'], 3) for p in points]}], 'unit': '$'})
+        blocks.append({'type': 'details', 'label': f"{goal['id']} evidence", 'blocks': [{'type': 'kv', 'items': [
+            ['Trades', str(stats['trades'])], ['Win rate', pct(stats['win_rate'], 0) + ' (never decides)'], ['Time invested', pct(stats['exposure'], 0)]]
+            + [[WORDS[r['stage']].capitalize()+' run', f"`{r['id']}`"] for r in runs]}]})
+    blocks.append({'type': 'details', 'label': 'Controls and data', 'blocks': [{'type': 'kv', 'items': [
+        ['No-edge strategies passing', f"{pct(calibration.get('no_edge_pass_rate'))} (2-8% is healthy)"],
+        ['Planted 80 bps edge found', f"{pct(calibration.get('planted_pass_rate'), 0)} (80% or more)"],
+        ['Snapshot', f"`{(card['last_snapshot'] or '')[:12]}`"], ['Engine', f"`{card['engine_hash'][:12]}`"]]}]})
+    states = ', '.join(f"{g['id']} {'trial missed' if g['status'] == 'failed_trial' else WORDS[g['stage']]}" for g in goals)
+    return states, json.dumps({'blocks': blocks})
+
+
+def publish(card):
+    """One lasting URL: render into a scratch root, then write it under the saved view id."""
+    os.environ.setdefault('HERMES_VIEWS_BASE_URL', BASE)
+    sys.path.insert(0, str(PLUGIN))
+    import views
+    summary, content = page(card)
+    saved = STATE/'view_id'
+    view = saved.read_text().strip() if saved.exists() else ''
+    if not view or not (VIEWS/view/'meta.json').exists():
+        view = views.publish('Paper desk scorecard', 'page', content, summary=summary, ttl_days=365, root=VIEWS)['id']
+        saved.write_text(view)
+        return f'{BASE}/v/{view}/'
+    with tempfile.TemporaryDirectory() as scratch:
+        fresh = views.publish('Paper desk scorecard', 'page', content, summary=summary, ttl_days=365, root=Path(scratch))['id']
+        source = Path(scratch)/fresh
+        for file in sorted(source.iterdir()):
+            target = VIEWS/view/file.name
+            temporary = target.with_name('.tmp-'+file.name)
+            data = file.read_bytes()
+            temporary.write_bytes(data.replace(fresh.encode(), view.encode()) if file.suffix in ('.html', '.json') else data)
+            temporary.chmod(0o644)
+            os.replace(temporary, target)
+    views.regenerate_index(VIEWS)
+    return f'{BASE}/v/{view}/'
+
+
+def notify(title, message, url):
+    subprocess.run([str(Path.home()/'bin/pnotify'), title, message], check=True,
+                   env={**os.environ, 'PUSHOVER_URL': url, 'PUSHOVER_URL_TITLE': 'Scorecard'})
+
+
+def main():
+    run = desk('daily', '--jobs', '2')
+    print(run.stdout, end='')
+    print(run.stderr, end='', file=sys.stderr)
+    result = json.loads(run.stdout.splitlines()[-1])
+    score = desk('scorecard', '--json')
+    if score.returncode:
+        print(score.stderr, file=sys.stderr)
+        raise SystemExit(score.returncode)
+    url = publish(json.loads(score.stdout))
+    print(url)
+    if result['transitions']:
+        last = {t['goal']: t['to'] for t in result['transitions']}
+        notify('Paper desk', '; '.join(f'{g}: {WORDS[to]}' for g, to in last.items()), url)
+    if run.returncode and run.returncode != 3:
+        notify('Paper desk error', '; '.join(f"{e['goal'] or 'data'}: {e['message']}" for e in result['errors'])[:400], url)
+    return run.returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

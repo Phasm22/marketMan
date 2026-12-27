@@ -1,0 +1,45 @@
+"""Read-only scorecards over the ledger."""
+from . import data, goals
+from .common import state
+
+
+def scorecard(directory=None):
+    all_records = [r['payload'] for r in goals.ledger()]
+    cards = []
+    for goal in goals.load_all(directory):
+        records = [r for r in all_records if r.get('goal') == goal.id]
+        stage, status = goals.current(goal, records)
+        runs = {stage: next((r for r in reversed(records) if r['type'] == 'run' and r['stage'] == stage), None)
+                for stage in ('in_sample', 'holdout', 'paper_forward')}
+        latest = next((r for r in reversed(records) if r['type'] == 'run'), {})
+        cards.append({'id': goal.id, 'title': goal.title, 'hypothesis': goal.hypothesis, 'stage': stage, 'status': status,
+                      'trials': {'used': len(goals.trials(records)), 'budget': goal.trial_budget},
+                      'holdout_looks': len(goals.holdouts(records)), 'time_to_answer': latest.get('time_to_answer'), 'runs': runs})
+    # Count all recorded goals, including ones no longer in the goals directory.
+    trial_pairs = {(r['goal'], r['strategy_id']): r['goal_config']['trial_budget'] for r in all_records if r['type'] == 'run' and r['stage'] == 'in_sample'}
+    looks = {(r['goal'], r['strategy_id']) for r in all_records if r['type'] == 'run' and r['stage'] == 'holdout'}
+    calibrations = [r for r in all_records if r['type'] == 'calibration']
+    current_calibration = next((r for r in reversed(calibrations) if r['engine_hash'] == goals.engine_hash()), None)
+    return {'goals': cards, 'verdicts_valid': bool(current_calibration and current_calibration['passed']), 'holdout_looks': len(looks), 'expected_lucky_passes': sum(.05/b for b in trial_pairs.values()),
+            'last_calibration': calibrations[-1] if calibrations else None,
+            'last_snapshot': data.latest() if list((state()/'snapshots').glob('*.json.gz')) else None, 'engine_hash': goals.engine_hash()}
+
+
+def markdown(card):
+    lines = ['| Goal | Stage | Status | Trials | Holdout looks |', '|---|---|---|---|---|']
+    for goal in card['goals']:
+        lines.append(f"| {goal['id']} — {goal['title']} | {goal['stage']} | {goal['status']} | {goal['trials']['used']}/{goal['trials']['budget']} | {goal['holdout_looks']} |")
+    for goal in card['goals']:
+        for run in goal['runs'].values():
+            if run:
+                lines.extend(['', f"{goal['id']} {run['stage']} · {run['id']}", '', '| Metric | Strategy | SPY |', '|---|---|---|'])
+                for name in ('total', 'cagr', 'sharpe', 'max_drawdown', 'exposure', 'trades', 'win_rate', 'payoff', 'expectancy_bps'):
+                    lines.append(f"| {name} | {run['metrics'][name]} | {run['benchmark'][name]} |")
+                lines.extend(['', '| Gate/bar | Value | Required | Passed | Decides |', '|---|---|---|---|---|'])
+                for row in run['gates']+run['bars']:
+                    lines.append(f"| {row['name']} | {row['value']} | {row['required']} | {row['passed']} | {row['decides']} |")
+                lines.extend(['', f"Time to answer: {run['time_to_answer']['trades']} trades / {run['time_to_answer']['years']} years."])
+    lines += ['', f"Desk holdout looks: {card['holdout_looks']}; expected lucky passes: {card['expected_lucky_passes']:.4f}",
+              f"Verdicts valid: {card['verdicts_valid']}; last calibration: {card['last_calibration']}",
+              f"Snapshot: {card['last_snapshot']}; engine: {card['engine_hash']}"]
+    return '\n'.join(lines)

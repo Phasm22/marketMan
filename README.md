@@ -1,68 +1,22 @@
-# MarketMan Trading System
+# marketMan → desk
 
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+A paper-only trading desk. Each goal is a hypothesis that has to answer two questions after costs: do its entries beat
+random timing on the same symbols, and is it worth leaving an index fund for? Several goals run at once, and every number
+traces to a run id that `desk replay` reproduces. The evaluator has to pass its own controls before any verdict counts.
+No live broker, no real orders.
 
-An AI-powered trading system combining real-time news analysis, sentiment detection, and technical analysis to generate actionable trading signals for ETFs and options.
+Design: [docs/desk/SPEC.md](docs/desk/SPEC.md). The 2025 signal generator lives in [legacy/](legacy/).
 
-## Quick Start
-
-### Prerequisites
-- Python 3.9+
-- API key for OpenAI
-- Pushover account (optional, for notifications)
-
-### Installation
 ```bash
-git clone <repository-url>
-cd marketMan
-pip install -r requirements.txt
-
-cp .env.example .env
-# Edit .env with your API keys
-
-pre-commit install
+pip install -e ".[dev]"
+pytest
+desk snapshot take && desk calibrate
+desk goal run G-002
+desk status
+desk-quant brief G-004   # what the quant seat would see next (in-sample results only)
 ```
 
-### First Run
-``` bash
-python marketman config validate
-python marketman news cycle
-python marketman status
-```
-Key Features
-	•	Multi-source news analysis
-	•	AI-powered sentiment and signal generation
-	•	Risk management (position sizing, stop-loss controls)
-	•	Technical analysis with pattern recognition and indicators
-	•	Configurable notifications via Pushover
-	•	Trade performance tracking
-	•	Modular, maintainable architecture
+The quant seat (`quant/`) proposes the next strategy version for goals listed in `quant/config.yaml`, under each
+goal's trial budget. It sits outside the engine hash and cannot change how anything is scored.
 
-Core Commands
-
-# News and signals
-```bash
-python marketman news cycle
-python marketman signals run
-python marketman alerts check
-```
-# System management
-```bash
-python marketman status
-python marketman config validate
-python marketman performance show
-```
-# Development
-```bash
-python marketman test
-python marketman lint
-```
-
-
-License
-
-MIT License
-
-⸻
+MIT licensed.

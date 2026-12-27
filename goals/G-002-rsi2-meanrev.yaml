@@ -1,0 +1,11 @@
+id: G-002
+title: RSI2 mean reversion
+hypothesis: Short oversold moves in an uptrend revert enough to beat matched random entries after costs.
+strategy: strategies/rsi2-spy-qqq.yaml
+claimed_edge_bps: 20
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 10

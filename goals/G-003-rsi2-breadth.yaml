@@ -1,0 +1,11 @@
+id: G-003
+title: RSI2 with broader ETF coverage
+hypothesis: Nine liquid ETF sleeves provide enough independent oversold entries to answer the edge question sooner.
+strategy: strategies/rsi2-nine-etfs.yaml
+claimed_edge_bps: 20
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 10

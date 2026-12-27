@@ -1,16 +1,34 @@
-[tool.black]
-line-length = 100
-target-version = ['py39']
-include = '\.pyi?$'
-exclude = '''
-/(
-    \.git
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | _build
-  | buck-out
-  | build
-  | dist
-)/
-''' 
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desk"
+version = "0.1.0"
+description = "Paper-only trading desk: goals scored against baselines, every run traceable (docs/desk/SPEC.md)"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=2.0",
+  "pandas>=2.2",
+  "pyyaml>=6.0",
+  "pydantic>=2.7",
+  "requests>=2.32",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+desk = "desk.cli:main"
+desk-quant = "quant.seat:main"
+
+[tool.setuptools.packages.find]
+include = ["desk*", "quant*"]
+
+[tool.setuptools.package-data]
+quant = ["PROMPT.md", "config.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

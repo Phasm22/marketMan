@@ -1,0 +1,9 @@
+[Unit]
+Description=Paper desk quant seat, weekdays after the daily run (stops itself when G-004 is finished)
+
+[Timer]
+OnCalendar=Mon..Fri 17:17 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

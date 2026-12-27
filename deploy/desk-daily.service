@@ -1,0 +1,12 @@
+[Unit]
+Description=Paper desk: snapshot, advance goals, refresh the scorecard
+StartLimitIntervalSec=4h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/marketMan/deploy/desk-daily
+TimeoutStartSec=30min
+# 3 = Yahoo has no finished bar yet or refused us; try again later the same evening.
+RestartForceExitStatus=3
+RestartSec=40min
