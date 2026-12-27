@@ -84,7 +84,8 @@ G-002's holdout (2022 on) was not looked at. Code: `docs/desk/pressure/`.
 | Snapshot hash unstable | Yahoo's adjusted close differed on 25% of SPY rows between two fetches minutes apart, and every dividend rewrites all history | Hash raw bars + dividends + splits, adjust ourselves (matches Yahoo to 0.01 bp) |
 | Constant 4% cash | adds 3%/yr to a mostly-cash strategy in 2014-2021 | Actual T-bill rate |
 | Git sha in the run key | the daily job's own commits would invalidate every cached run and block replay | Key on a hash of the engine code |
-| Stooq fallback | now behind a JavaScript bot check | Dropped; a failed fetch exits 3 and retries |
+| Stooq fallback | now behind a JavaScript bot check | Dropped. Yahoo refuses a fake browser name (429) and serves `marketMan-desk/0.1`: 40 of 40 back-to-back requests. A refused run exits 3 and retries up to three times that evening |
+| Missed evenings | a run that skipped ten sessions ends with the same book and numbers as one that saw every day | None needed: every fetch carries full history |
 | Controls proved little | one seeded random strategy is one draw; buy and hold has no valid clones | Controls test pass **rates** |
 
 End to end, revised gates (question 1 and 2 together, nine ETFs, 400 strategies per row):
@@ -163,6 +164,18 @@ Codex wrote the engine from this spec; Claude Code reviewed it and checked it ag
 prototype. `deploy/` holds the user service and timer.
 
 Phase 2: news analyst under the local contract, G-010, Hermes `desk.status`, auto-quant under the trial budget.
+
+## First verdicts, 2026-12-27
+
+Live service, snapshot `7f1ff76e8c08`, controls passed (6.5% of no-edge strategies cleared, 100% of planted 80 bps found).
+
+| Goal | Stage | Beats random timing | Needed | Result | Run |
+|---|---|---|---|---|---|
+| G-002, SPY + QQQ | in-sample | 90.9th percentile | 99.5th | trial 1 of 10 missed | `R-4fc0255e4e65` |
+| G-003, nine ETFs | in-sample | 99.7th | 99.5th | cleared | `R-aa37fa2e6c34` |
+| G-003, nine ETFs | holdout | 86.8th | 95th | **failed** | `R-f05004b7ae05` |
+
+G-003 won 63% of its holdout trades and still trailed SPY, 8.7% to 10.8% a year.
 
 ## Done means
 
