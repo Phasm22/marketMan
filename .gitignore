@@ -125,7 +125,7 @@ notion_cache/
 /etc/systemd/system/marketman.service
 
 # Local Test Files
-test_*.py
+/test_*.py
 local_test_*
 scratch_*
 
