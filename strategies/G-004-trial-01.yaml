@@ -1,0 +1,60 @@
+# Trial 1, proposed by the quant seat. Rationale:
+#   Bet: short-term oversold pullbacks in liquid ETFs that are in long-term uptrends snap back within
+#   days, a pattern documented well before 2021. G-002's RSI(2)<10 rule on SPY and QQQ reached 90.7%
+#   against random clones. It likely missed 99.5% for lack of trades as much as edge. This version
+#   widens to all nine ETFs, adding bonds, gold, sectors and international, to gain trades and
+#   decorrelated samples. It tightens entry to RSI(2)<5 plus a 3-day drop of at least 3% to sharpen the
+#   oversold signal. It keeps the fast SMA(5) exit with a 7-day cap and no stop.
+name: Nine-ETF deep oversold snapback
+universe:
+- symbol: SPY
+  reason: core US equity, liquid, mean-reverting at short horizons
+  hindsight: false
+- symbol: QQQ
+  reason: large-cap growth index, liquid
+  hindsight: false
+- symbol: IWM
+  reason: small caps, more volatile pullbacks
+  hindsight: false
+- symbol: TLT
+  reason: long Treasuries, a different asset class that adds decorrelated trades
+  hindsight: false
+- symbol: GLD
+  reason: gold, a different asset class that adds decorrelated trades
+  hindsight: false
+- symbol: EFA
+  reason: developed ex-US equity
+  hindsight: false
+- symbol: XLE
+  reason: energy sector, high volatility
+  hindsight: false
+- symbol: XLF
+  reason: financials sector
+  hindsight: false
+- symbol: XLK
+  reason: technology sector
+  hindsight: false
+indicators:
+  rsi2:
+    fn: rsi
+    args:
+    - 2
+  sma200:
+    fn: sma
+    args:
+    - 200
+  sma5:
+    fn: sma
+    args:
+    - 5
+  r3:
+    fn: ret
+    args:
+    - 3
+entry: rsi2 < 5 and r3 < -0.03 and close > sma200
+exits:
+  signal: close > sma5
+  target: null
+  stop: null
+  atr_trail: null
+  max_days: 7

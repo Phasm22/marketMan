@@ -134,7 +134,7 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward ──▶ pa
 | Seat | Job | Model | Why · rejected alternative |
 |---|---|---|---|
 | Clerk | fetch daily bars, normalize, hash, snapshot | none | deterministic · rejected: Alpaca market data (needs an account and keys for no gain on daily bars) |
-| Quant | propose the next strategy version for a goal from its ledger | cloud, outside the trade path: TJ, Claude Code or Codex via a card, output must validate against the DSL schema | open reasoning belongs in the cloud · rejected: local model (not narrow, no golden set) and an in-loop auto-quant (overfits; phase 2, under the trial budget) |
+| Quant | propose the next strategy version for a goal from its ledger | cloud, outside the trade path. By hand (TJ, Claude Code, Codex) for most goals; for goals listed in `quant/config.yaml`, the quant seat: `claude -p` on Opus, no tools, one proposal per weekday evening, in-sample results only | open reasoning belongs in the cloud · rejected: local model (not narrow, no golden set), OpenRouter GLM (weaker at this, same cost class), and running it inside the engine (it lives in `quant/`, outside the engine hash) |
 | Backtester | run a strategy on a snapshot | none | must replay exactly |
 | Risk | position and exposure limits, cost model, per-goal kill switch in forward | none | rules, not judgment |
 | Trader | turn signals into paper fills at the next open | none | rejected: Alpaca paper in v1 (extra hop and keys; optional adapter later behind the same interface) |
@@ -149,6 +149,7 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward ──▶ pa
 - **G-002 first swing goal.** RSI(2) mean reversion on SPY and QQQ: buy when RSI(2) < 10 and the close is above SMA(200),
   exit when the close is above SMA(5) or after 10 days.
 - **G-003 the same rule with breadth.** G-002's rule on nine ETFs, because two symbols can't answer in a useful time.
+- **G-004 auto-quant** (2026-12-27). The quant seat iterates on the nine ETFs with a budget of 10. See below.
 - **G-010 news sibling** (phase 2). The better of the two plus a news filter. It has to beat its sibling.
 
 ## Surfaces
@@ -163,7 +164,25 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward ──▶ pa
 Codex wrote the engine from this spec; Claude Code reviewed it and checked it against the independent pressure-test
 prototype. `deploy/` holds the user service and timer.
 
-Phase 2: news analyst under the local contract, G-010, Hermes `desk.status`, auto-quant under the trial budget.
+Phase 2: news analyst under the local contract, G-010. Done: Hermes `desk.status` (read-only capability), the quant seat.
+
+## Quant seat (`quant/`)
+
+TJ asked whether the agents can improve themselves. The seat that proposes can; the seats that judge cannot.
+
+- `desk-quant.timer` runs weekdays at 17:17 New York, after the daily run. Each run is one step for G-004: propose
+  a version, validate it (schema, allowed universe, no hindsight symbols, not a repeat), `desk goal iterate`, run
+  in-sample, and if it clears, run the holdout straight away. One push per trial, with the run id.
+- The brief holds the goal, the allowed universe, and every earlier in-sample trial with its numbers and the
+  rationale given for it. Holdout runs only say "failed (numbers withheld)"; forward runs never appear.
+- Three refused proposals in a run, or a model or transport failure, exit 1. When the goal finishes (budget or
+  three holdout looks spent, or it reaches paper forward), the seat sends one message and disables its timer.
+- Trail: proposals and rationales in `~/.local/state/desk/quant/G-004/`, one telemetry line per call in
+  `quant/calls.jsonl` there, and the full strategy in every ledger run. `desk-quant brief G-004` prints what the
+  model would see next. Trial 1 is committed as `strategies/G-004-trial-01.yaml`.
+- Known limit: the model's training data covers 2022-2026, the holdout window. The prompt tells it to argue from
+  what was known in 2021, but nothing can enforce that, so for G-004 a holdout pass is weaker evidence than for a
+  hand-written goal, and paper forward is the real test.
 
 ## First verdicts, 2026-12-27
 

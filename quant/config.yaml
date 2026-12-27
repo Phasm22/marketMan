@@ -1,0 +1,6 @@
+# Goals the quant seat may iterate. Anything not listed here is TJ's (or a card's) to iterate by hand.
+goals:
+  G-004:
+    universe: [SPY, QQQ, IWM, TLT, GLD, EFA, XLE, XLF, XLK]
+    model: opus
+    attempts: 3        # invalid proposals per run before the seat gives up (exit 1)
