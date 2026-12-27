@@ -144,3 +144,7 @@ settings.local.py
 
 # Ignore settings.yaml to protect sensitive credentials
 credentials/settings.yaml
+
+# desk: market data and paper books live in ~/.local/state/desk, never in git
+/state/
+*.parquet
