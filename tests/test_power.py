@@ -308,6 +308,17 @@ def test_scorecard_follows_the_current_strategy_not_the_latest_check(fresh, snap
     assert card['power']['check'] is None and card['flags'] == []
 
 
+
+def test_scorecard_ignores_a_check_from_an_older_engine(fresh, snapshot, tmp_path, monkeypatch):
+    identity = data.save(snapshot)
+    passing = variant(fresh, tmp_path, 'good', days=1)
+    goals.power_check(passing, identity)
+    assert report.scorecard(goals_dir(tmp_path, passing))['goals'][0]['power']['passed'] is True
+    monkeypatch.setattr(goals, 'engine_hash', lambda: 'f' * 64)  # engine code changed, goal not rechecked yet
+    card = report.scorecard(goals_dir(tmp_path, passing))['goals'][0]
+    assert card['power']['check'] is None and card['power']['passed'] is None
+
+
 def test_iterate_is_not_a_way_around_the_gate(fresh, tmp_path):
     with pytest.raises(ValueError, match='power gate'):
         goals.iterate(fresh, variant(fresh, tmp_path, 'again', days=2).strategy)

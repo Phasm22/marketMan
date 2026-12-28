@@ -23,7 +23,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-os.environ.setdefault('DESK_STATE', tempfile.mkdtemp(prefix='desk-pressure-'))  # ledger and snapshots stay out of the repo
+os.environ['DESK_STATE'] = tempfile.mkdtemp(prefix='desk-pressure-')  # always a throwaway state: never the real desk's ledger or latest snapshot
 from statistics import NormalDist
 
 import numpy as np
@@ -116,7 +116,7 @@ def main():
     assert results['dense', 40]['rate'] == 1 and results['dense', 40]['power'] >= .95
     dense20 = results['dense', 20]  # the honest borderline: reported as measured, pass rate included
     print(f'dense 20 bps borderline: gate pass rate {dense20["rate"]:.2f}, measured holdout power {dense20["power"]:.3f} +- {2*dense20["se"]:.3f}')
-    assert dense20['power'] - 2*dense20['se'] <= .90 and dense20['power'] + 2*dense20['se'] >= .70  # [0.70, 0.90] up to sampling error
+    assert .70 <= dense20['power'] <= .90, dense20['power']  # the measured rate itself, as SPEC-power requires
 
 
 if __name__ == '__main__':

@@ -14,7 +14,7 @@ def power(check):
 
 
 def current_check(goal, records):
-    """The latest recorded check for what the goal would run NOW: its selected strategy, windows, edge and budget.
+    """The latest recorded check for what the goal would run NOW: its selected strategy, windows, edge, budget and engine.
 
     Another strategy's (or another window's) pass or failure is not this goal's; with no matching record it is None.
     Snapshots differ night to night, so the newest matching record on any snapshot stands for the goal."""
@@ -22,10 +22,11 @@ def current_check(goal, records):
         spec = goals.selected(goal, records)
     except Exception:  # a strategy file that cannot load has no current check
         return None
-    windows = goals.config(goal)['windows']
+    windows, engine = goals.config(goal)['windows'], goals.engine_hash()  # an old engine's check cannot authorize a run
     return next((r for r in reversed(records)
                  if r['type'] == 'power_check' and r['strategy_id'] == spec.id and r.get('goal_windows') == windows
-                 and r['claimed_edge_bps'] == goal.claimed_edge_bps and r['trial_budget'] == goal.trial_budget), None)
+                 and r['claimed_edge_bps'] == goal.claimed_edge_bps and r['trial_budget'] == goal.trial_budget
+                 and r.get('engine_hash') == engine), None)
 
 
 def scorecard(directory=None):

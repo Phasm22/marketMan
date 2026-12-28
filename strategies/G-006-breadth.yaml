@@ -2,7 +2,7 @@
 # G-005's 24 symbols plus the country and asset-class candidates. First prints (mostly 1996-2003) are to be verified
 # at gate time on the host; a symbol starting after 2005 either truncates the panel or needs a survivorship note in its
 # reason. XME and XHB (sector candidates) are left out until their first prints are verified.
-# Survivorship: drawn from funds listed today; ETFs closed before 2026 are absent, so measured breadth is mildly optimistic.
+# Survivorship: drawn from funds listed today; ETFs closed before 2026 are absent. The size of that bias is unknown.
 name: ETF momentum rotation, top 3 of 38
 universe:
   - {symbol: SPY, reason: US large cap, hindsight: false}
