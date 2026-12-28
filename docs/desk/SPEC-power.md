@@ -34,6 +34,14 @@ same trade count, and in-sample spans 3.4× as many years. A goal whose time to 
 whenever Y > 5; the 34- and 12-year measurements are disqualifying on their face, and the gate exists to say
 so before the goal spends anything.
 
+**What the number is.** An estimate under the normal model: a one-sided test on the mean of per-trade excess
+returns, using raw closed-trade counts and the marginal (per-trade) dispersion of the dry run. It assumes the
+trades are independent, which overlapping or simultaneous holdings (a rotation can close several positions on
+the same open) violate, so the count can be optimistic. It is not a calibration of the matched-random
+total-return percentile that adjudicates actual runs; that is a different test, and no claim is made here that a
+goal passing this gate has 80% power under the desk's verdict. Calibrating the estimate against the real verdict,
+rotation included, is open work (`docs/desk/pressure/6_power_gate.py` measures only the per-trade test).
+
 ## 1. Power gate at draft
 
 **Rule.** A goal with no ledger history (stage `draft`) may not run `in_sample` until a power check computed
@@ -140,6 +148,11 @@ placement on a rotation schedule; schema validation (entry/exits rejected alongs
 **Universe (every symbol `hindsight: false`; verify each first print in the snapshot at gate time — a symbol
 starting after 2005 truncates the common panel for everyone, since `panel()` intersects dates).**
 
+*Deferred verification.* The first-print column below, the exclusion dates after it, and the survivorship
+discussion in section 4 are unverified: the repo holds no snapshot to check them against. They are to be checked
+on the host against a real snapshot at adoption (`strategies/G-005-momentum.yaml` says the same), and are
+recorded here as the spec's working figures, not as established facts.
+
 | Symbol | Reason | First print |
 |---|---|---|
 | SPY, QQQ, IWM | US large, large-growth, small-cap breadth | 1993 / 1999 / 2000 |
@@ -152,19 +165,20 @@ starting after 2005 truncates the common panel for everyone, since `panel()` int
 | VNQ, IYR | US REITs: the real-estate leg | Sep 2004 / Jun 2000 — verify |
 
 That is 24 symbols. Excluded on purpose: XLC (2018), DBC/USO (2006), SLV (2006), HYG (2007), UUP (2007) —
-late starts would either shorten every window or need a survivorship note for little added breadth.
+late starts would either shorten every window or need a survivorship note for little added breadth (the
+exclusion dates are among the figures awaiting verification).
 
-**Claimed edge from published evidence, pre-2022.** The cross-sectional momentum premium is documented long
-before the holdout: Jegadeesh & Titman (1993), ~1%/month gross for 6–12 month formation portfolios;
-Moskowitz, Ooi & Pedersen (2012, JFE), time-series momentum across asset classes; Faber (2007) relative
-strength in GTAA; Antonacci (2014) dual momentum, which the `floor` encodes. Published point estimates are
-gross, pre-decay, and at longer holdings; post-publication decay and 5 bps/side costs argue for claiming
-well under them. Working claim: **40 bps/trade net**, roughly half the per-trade mean those papers imply at
-multi-week holds, with the exact derivation cited in the goal YAML. The gate turns it into a trade-count
-requirement; at 40 bps with σ ≈ 300–500 bps for multi-week holds the gate needs roughly 900–2,500 trades,
-so the dry run has to show on the order of 60–100+ trades/year (weekly rebalance, ~2 changes each) for
-G-005 to leave draft. If the measured dry run says it cannot, G-005 does not run — that is the gate doing
-its job, and it is reported, not tuned around. Rejected alternatives: expressing momentum per-symbol
+**Claimed edge: a working number, motivated by pre-2022 literature.** Momentum premia were documented before
+the holdout: Jegadeesh & Titman (1993) on 6–12 month formation portfolios; Moskowitz, Ooi & Pedersen (2012, JFE)
+on time-series momentum across asset classes; Faber (2007) on relative strength in GTAA; Antonacci (2014) on
+dual momentum, which the `floor` encodes. They motivate trying the rotation; they do not derive this
+strategy's net per-trade edge, and no such derivation is offered. Published estimates are gross, pre-decay and
+at other holding periods. **40 bps/trade net is a working number** (open question 2 for TJ). The gate turns
+it into a trade-count requirement: by the implemented formula (`evaluate.power_trades`, budget 10, so z = 2.576)
+at 40 bps with σ of 300–500 bps per trade it needs about 657–1,825 trades, i.e. about 131–365 closed trades a
+year over a five-year holdout. A top-3 rotation holds at most three positions, so it may not produce that
+rate; the dry run decides, and if it cannot, G-005 does not run — that is the gate doing its job, and it is
+reported, not tuned around. Rejected alternatives: expressing momentum per-symbol
 (`ret(126) > 0 and close > sma200`) with no engine change (a trend filter, not the rotation the published
 evidence describes); a rank indicator inside the expression language (cross-sectional state cannot live in a
 per-symbol expression without inventing a lag/argmax operator — larger, not smaller); the 12-1 month skip
@@ -181,20 +195,18 @@ Grow the universe along three axes, via new strategy/goal YAMLs only (no engine 
 | Countries | EWM, EWS, EWT, EWW, EWH, EWP, EWI, EWL, EWQ, EPP | most date to 1996; verify |
 | Asset classes | LQD, TIP, SHY, ICF, IYR, IEF | verify; SLV/DBC/USO/HYG/UUP start 2006–2007 — excluded, or the panel start moves |
 
-**Survivorship.** The universe is drawn from funds listed today. ETFs closed before 2026 — mostly niche
-country and commodity funds — are absent, so measured breadth is mildly optimistic, and any symbol whose
-history starts after 2005 either truncates the panel or gets an explicit note in its `reason`. For post-2005
-ETFs the bias is second-order (few ETF deaths before 2010, and a dead fund's absence hurts a long-only
-rotation less than a stock screen), but it is stated per symbol, not waved away.
+**Survivorship (unquantified risk).** The universe is drawn from funds listed today, so any ETF closed before
+2026 is absent. Which kinds of funds closed, how many, and how much bias their absence adds are not established
+here; they are risks to be measured on the host at adoption, not assumed small. Any symbol whose history starts
+after 2005 either truncates the panel or gets an explicit note in its `reason`.
 
-**What breadth buys.** Trades needed is unchanged by breadth only while σ, the claimed edge and the trial
-budget stay put (σ belongs to the rule, and a wider cross-section can move it — the gate remeasures);
-trades per year grows with the number of *decorrelated* sleeves — eight US sector ETFs add
-less than eight country ETFs. Rule of thumb, to be replaced by the gate's own measurement: doubling
-decorrelated trade count halves the years to answer. Nine → ~25 ETFs is roughly 2–3× the trade count, which
-takes a G-003-style 12-year answer to ~4–6 years — i.e., breadth alone barely rescues a 20 bps claim on a
-five-year holdout, and rescuing it takes a ~30+ symbol universe *or* a larger claimed edge. Say which on the
-scorecard rather than hoping.
+**What breadth buys.** Not a formula. Trades needed depends on σ, the claimed edge and the trial budget, and the
+gate remeasures σ. Trades per year depends on the rule. A per-symbol rule adds trades as symbols are added; a
+top-N rotation holds at most `top` positions, so widening its candidate list does not by itself raise the trade
+count — it can change how often the top-N membership turns over, and only the gate's dry run measures that. The
+earlier rule of thumb (2–3× the trades from nine to ~25 ETFs, a 4–6 year answer) was unsupported and is
+withdrawn. Whether any universe rescues a 20 bps claim on a five-year holdout, or the claim has to be larger, is
+read from the gate's own numbers on the scorecard, not assumed.
 
 ## Constraints (unchanged)
 
@@ -274,3 +286,4 @@ PR if the diff stays within the gate caps.
 5. The holdout trade-frequency estimate is the in-sample rate scaled by sessions (no holdout prices read at
    draft). Acceptable, or do you want the holdout count measured from a holdout dry run (trade schedules
    only) and accept that peek?
+

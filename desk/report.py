@@ -13,6 +13,21 @@ def power(check):
             'windows': {w: {k: (windows.get(w) or {}).get(k) for k in keys} for w in ('in_sample', 'holdout')}}
 
 
+def current_check(goal, records):
+    """The latest recorded check for what the goal would run NOW: its selected strategy, windows, edge and budget.
+
+    Another strategy's (or another window's) pass or failure is not this goal's; with no matching record it is None.
+    Snapshots differ night to night, so the newest matching record on any snapshot stands for the goal."""
+    try:
+        spec = goals.selected(goal, records)
+    except Exception:  # a strategy file that cannot load has no current check
+        return None
+    windows = goals.config(goal)['windows']
+    return next((r for r in reversed(records)
+                 if r['type'] == 'power_check' and r['strategy_id'] == spec.id and r.get('goal_windows') == windows
+                 and r['claimed_edge_bps'] == goal.claimed_edge_bps and r['trial_budget'] == goal.trial_budget), None)
+
+
 def scorecard(directory=None):
     all_records = [r['payload'] for r in goals.ledger()]
     cards = []
@@ -22,7 +37,7 @@ def scorecard(directory=None):
         runs = {stage: next((r for r in reversed(records) if r['type'] == 'run' and r['stage'] == stage), None)
                 for stage in ('in_sample', 'holdout', 'paper_forward')}
         latest = next((r for r in reversed(records) if r['type'] == 'run'), {})
-        check = next((r for r in reversed(records) if r['type'] == 'power_check'), None)
+        check = current_check(goal, records)
         cards.append({'id': goal.id, 'title': goal.title, 'hypothesis': goal.hypothesis, 'stage': stage, 'status': status,
                       'trials': {'used': len(goals.trials(records)), 'budget': goal.trial_budget},
                       'holdout_looks': len(goals.holdouts(records)), 'time_to_answer': latest.get('time_to_answer'), 'runs': runs,

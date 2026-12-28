@@ -65,6 +65,16 @@ class Strategy(Strict):
                 data.pop(key, None)
         return data
 
+    @model_validator(mode='before')
+    @classmethod
+    def keys_absent_with_rotation(cls, values):
+        # `entry: null` / `exits: null` are not "omitted": with rotation the keys themselves must be absent.
+        if isinstance(values, dict) and values.get('rotation') is not None:
+            present = [k for k in ('entry', 'exits') if k in values]
+            if present:
+                raise ValueError(f'rotation replaces entry and exits: omit the key(s) {present}, even as null')
+        return values
+
     @model_validator(mode='after')
     def valid(self):
         if len({s.symbol for s in self.universe}) != len(self.universe):

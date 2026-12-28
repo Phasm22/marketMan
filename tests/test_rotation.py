@@ -1,5 +1,7 @@
 """Cross-sectional rotation: schema, ranking, no lookahead, replay, null placement; and the legacy bytes it must not move."""
 from copy import deepcopy
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -50,7 +52,8 @@ def test_schema_rotation_replaces_entry_and_exits():
     assert base['rotation'] == {'lookback': 20, 'top': 2, 'rebalance_days': 5, 'floor': 0.0}
     assert 'entry' not in base and 'exits' not in base
     assert strategy.Strategy.model_validate(base).id == rotation_spec().id
-    for extra in ({'entry': 'close > 0'}, {'exits': {'max_days': 3}}, {'entry': 'close > 0', 'exits': {'max_days': 3}}):
+    for extra in ({'entry': 'close > 0'}, {'exits': {'max_days': 3}}, {'entry': 'close > 0', 'exits': {'max_days': 3}},
+                  {'entry': None}, {'exits': None}, {'entry': None, 'exits': None}):  # null is not omitted
         with pytest.raises(ValidationError):
             strategy.Strategy.model_validate({**base, **extra})
     without = {k: v for k, v in base.items() if k != 'rotation'}
@@ -114,6 +117,24 @@ def legacy_schedule(panel, strategy):
             trades.append((active, None))
         schedules[symbol] = trades
     return schedules
+
+
+def test_a_pre_change_run_payload_is_reproduced_byte_for_byte(monkeypatch):
+    """tests/data/legacy-replay-baseline.canonical.json is canonical(run payload) from the engine before rotation and the
+    power gate (dev f22cb60). Recomputed here with the current code through the same compute/finish path replay() uses.
+    The engine hash is pinned to the baseline's because the record id, key and null seed derive from it; replay()'s own
+    refusal of a different engine is untouched (and tested in test_goals_forward_cli)."""
+    saved_bytes = (Path(__file__).parent/'data'/'legacy-replay-baseline.canonical.json').read_bytes()
+    saved = json.loads(saved_bytes)
+    snapshot = synthetic(T=60, symbols=('AAA', 'BBB', 'SPY'), seed=777, volatility=.006)
+    identity = data.save(snapshot)
+    assert identity == saved['snapshot_id']
+    goal = goals.Goal.model_validate(saved['goal_config'])
+    spec = strategy.Strategy.model_validate(saved['strategy'])
+    assert spec.id == saved['strategy_id'] and goals.config(goal) == saved['goal_config']
+    monkeypatch.setattr(goals, 'engine_hash', lambda: saved['engine_hash'])
+    payload = goals.finish(goals.compute(goal, spec, identity, saved['stage'], saved['forward_start'], saved['reference'], saved['sibling_reference']), goal, [])
+    assert canonical(payload) == saved_bytes
 
 
 @pytest.mark.parametrize('idle', ['cash', 'benchmark'])

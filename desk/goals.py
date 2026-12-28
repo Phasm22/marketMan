@@ -15,6 +15,10 @@ from . import data, engine, evaluate, strategy
 from .common import ROOT, append, canonical, digest, lock, state
 
 
+class PowerGateRejected(ValueError):
+    """A draft goal that the power gate blocks. Expected, and on the ledger: `desk daily` skips it rather than failing."""
+
+
 class Windows(strategy.Strict):
     in_sample: tuple[date, date]
     holdout: tuple[date, date]
@@ -31,7 +35,7 @@ class Goal(strategy.Strict):
     title: str = Field(min_length=1)
     hypothesis: str = Field(min_length=1)
     strategy: str = Field(min_length=1)
-    claimed_edge_bps: float = Field(gt=0)
+    claimed_edge_bps: float  # a claim: zero and negative values load, and the power gate rejects and records them
     idle: Literal['cash', 'benchmark'] = 'benchmark'
     cost_bps: float = Field(default=5, ge=5, lt=10000)
     windows: Windows
@@ -253,7 +257,8 @@ def calibrated():
 def power_key(goal, spec, snapshot_id):
     """A recorded pass qualifies only a run with the same goal, strategy, snapshot, engine, claimed edge and budget."""
     return {'goal': goal.id, 'strategy_id': spec.id, 'snapshot_id': snapshot_id, 'engine_hash': engine_hash(),
-            'claimed_edge_bps': goal.claimed_edge_bps, 'trial_budget': goal.trial_budget}
+            'claimed_edge_bps': goal.claimed_edge_bps, 'trial_budget': goal.trial_budget,
+            'goal_windows': config(goal)['windows']}  # the dry run and holdout projection depend on them
 
 
 def dry_run(goal, spec, snapshot_id):
@@ -296,11 +301,11 @@ def power_check(goal, snapshot_id=None):
 def _require_power(goal, spec, snapshot_id, records):
     lowered = [r['claimed_edge_bps'] for r in records if r['type'] == 'power_check' and not r['passed'] and r['claimed_edge_bps'] < goal.claimed_edge_bps]
     if lowered:
-        raise ValueError(f'{goal.id}: claimed_edge_bps {goal.claimed_edge_bps} was raised after a failed power check at {min(lowered)}; '
+        raise PowerGateRejected(f'{goal.id}: claimed_edge_bps {goal.claimed_edge_bps} was raised after a failed power check at {min(lowered)}; '
                          'run a new check at the same edge or stay in draft')
     check = _power_check(goal, spec, snapshot_id)
     if not check['passed']:
-        raise ValueError(f"{goal.id}: power check {check['id']} failed: {check['reason']}; windows {canonical(check['windows']).decode()}")
+        raise PowerGateRejected(f"{goal.id}: power check {check['id']} failed: {check['reason']}; windows {canonical(check['windows']).decode()}")
 
 
 def run_goal(goal, snapshot_id=None, _locked=False):

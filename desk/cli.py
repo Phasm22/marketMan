@@ -48,6 +48,8 @@ def main(argv=None):
         if args.command == 'daily':
             output = forward.daily(args.goals_dir, args.jobs)
             print(json.dumps(output, sort_keys=True, allow_nan=False))
+            for skip in output['skipped']:
+                print(f"desk: {skip['goal']}: skipped (stays draft): {skip['message']}", file=sys.stderr)
             for error in output['errors']:
                 print(f"desk: {error['goal'] or 'data'}: {error['message']}", file=sys.stderr)
             return max([0]+[e['code'] for e in output['errors']])

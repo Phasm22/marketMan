@@ -7,7 +7,7 @@ from statistics import NormalDist
 import pytest
 import yaml
 
-from desk import cli, data, evaluate, goals, report
+from desk import cli, data, evaluate, forward, goals, report
 from desk.common import digest, state
 from power_helpers import fresh, full, goal  # noqa: F401  (fixtures: grandfathered goal, gated fresh)
 
@@ -191,6 +191,27 @@ def test_passing_check_lets_the_goal_run(fresh, snapshot, tmp_path, passing_null
     assert [r['type'] for r in goals.history(strong.id)] == ['power_check', 'run']
     assert power_checks(strong)[0]['passed']
     assert 'grandfathered' not in run['goal_config']
+    # The check sits in the history BEFORE the run being replayed, so replay's slice of prior records contains it.
+    ids = [r.get('id') for r in goals.history(strong.id)]
+    assert ids.index(power_checks(strong)[0]['id']) < ids.index(run['id'])
+    assert goals.replay(run['id']) == run['id']
+
+
+def test_a_cached_check_never_authorizes_a_run_after_the_windows_change(fresh, snapshot, tmp_path, passing_null):
+    identity = data.save(snapshot)
+    good = variant(fresh, tmp_path, 'good', days=1)
+    original = goals.power_check(good, identity)
+    assert original['passed'] and original['goal_windows'] == goals.config(good)['windows']
+    # Shorten the holdout to ~10 sessions: ~5 trades expected there, far under the 30 floor.
+    shorter = goals.Goal.model_validate({**full(good), 'windows': {'in_sample': ['2000-01-03', '2001-12-31'], 'holdout': ['2002-01-01', '2002-01-15']}})
+    with pytest.raises(goals.PowerGateRejected, match='power check'):
+        goals.run_goal(shorter, identity)
+    assert not [r for r in goals.history(good.id) if r['type'] == 'run']
+    refused = [c for c in power_checks(good) if c['id'] != original['id']]
+    assert len(refused) == 1 and not refused[0]['passed'] and refused[0]['holdout_sessions'] < original['holdout_sessions']
+    # The original windows still hold their own record: one per (goal, strategy, snapshot, windows).
+    assert goals.power_check(good, identity)['id'] == original['id'] and len(power_checks(good)) == 2
+    assert goals.run_goal(good, identity)['type'] == 'run'
 
 
 def test_failed_then_passing_check_at_the_same_edge(fresh, snapshot, tmp_path, passing_null):
@@ -246,20 +267,74 @@ def test_dry_run_never_reads_holdout_prices(fresh, snapshot, tmp_path):
     assert first['holdout_sessions'] == calendar > 0
 
 
+def test_daily_skips_a_blocked_draft_goal_without_an_error(fresh, goal, snapshot, tmp_path, passing_null, monkeypatch, capsys):
+    identity = data.save(snapshot)
+    directory = goals_dir(tmp_path, fresh)  # G-test: draft, four-day trades at 20 bps, blocked by the gate
+    other = goals.Goal.model_validate({**full(goal), 'id': 'G-other'})  # grandfathered: runs as usual
+    (directory/'G-other.yaml').write_text(yaml.safe_dump(full(other)))
+    first = forward.daily(directory, 1, identity)
+    assert first['errors'] == []
+    assert [s['goal'] for s in first['skipped']] == ['G-test'] and 'power check' in first['skipped'][0]['message']
+    assert {t['goal'] for t in first['transitions']} == {'G-other'}  # the other goal went on regardless
+    second = forward.daily(directory, 2, identity)  # in worker processes too
+    assert second['errors'] == [] and [s['goal'] for s in second['skipped']] == ['G-test'] and second['transitions'] == []
+    assert goals.current(fresh) == ('draft', 'open') and goals.current(other)[0] == 'paper_forward'
+    assert len(power_checks(fresh)) == 1  # the same snapshot twice writes one record
+    # And through the command line: exit 0, the skip is logged, nothing is reported as an error.
+    monkeypatch.setattr(data, 'fetch', lambda symbols: snapshot)
+    assert cli.main(['--goals-dir', str(directory), 'daily']) == 0
+    err = capsys.readouterr().err
+    assert 'G-test: skipped' in err and 'desk: G-test: power check' not in err
+    # `desk goal run` keeps its nonzero exit for the same goal.
+    assert cli.main(['--goals-dir', str(directory), 'goal', 'run', fresh.id]) == 1
+
+
+def test_scorecard_follows_the_current_strategy_not_the_latest_check(fresh, snapshot, tmp_path):
+    identity = data.save(snapshot)
+    blocked, passing = fresh, variant(fresh, tmp_path, 'good', days=1)  # A fails the gate, B passes
+    goals.power_check(blocked, identity)
+    goals.power_check(passing, identity)  # the last check on the ledger is B's pass
+    card = report.scorecard(goals_dir(tmp_path, blocked))['goals'][0]  # the goal is pointed at A
+    assert card['power']['passed'] is False and card['flags'] == ['UNDERPOWERED']
+    card = report.scorecard(goals_dir(tmp_path, passing))['goals'][0]  # pointed at B
+    assert card['power']['passed'] is True and card['flags'] == []
+    size = len(goals.ledger())
+    assert goals.power_check(blocked, identity)['passed'] is False  # back to A: cached failure, no new record
+    assert len(goals.ledger()) == size
+    assert report.scorecard(goals_dir(tmp_path, blocked))['goals'][0]['flags'] == ['UNDERPOWERED']
+    # Windows are part of "current": a goal whose windows changed has no check for them yet.
+    moved = goals.Goal.model_validate({**full(passing), 'windows': {'in_sample': ['2000-01-03', '2001-12-31'], 'holdout': ['2002-01-01', '2003-10-30']}})
+    card = report.scorecard(goals_dir(tmp_path, moved))['goals'][0]
+    assert card['power']['check'] is None and card['flags'] == []
+
+
 def test_iterate_is_not_a_way_around_the_gate(fresh, tmp_path):
     with pytest.raises(ValueError, match='power gate'):
         goals.iterate(fresh, variant(fresh, tmp_path, 'again', days=2).strategy)
     assert goals.current(fresh) == ('draft', 'open')
 
 
-def test_zero_edge_and_zero_trade_checks_record_nulls(fresh, snapshot, tmp_path):
+@pytest.mark.parametrize('edge', [0, -5])
+def test_nonpositive_edge_loads_and_is_rejected_on_the_ledger(fresh, snapshot, tmp_path, capsys, edge):
     identity = data.save(snapshot)
-    zero = fresh.model_copy(update={'claimed_edge_bps': 0.})
-    check = goals.power_check(zero, identity)
-    assert not check['passed'] and 'positive' in check['reason']
+    directory = tmp_path/'goals'
+    directory.mkdir()
+    (directory/'G-test.yaml').write_text(yaml.safe_dump({**full(fresh), 'claimed_edge_bps': edge}))
+    [zero] = goals.load_all(directory)  # the normal loading path: the goal is a claim, not an invalid file
+    assert zero.claimed_edge_bps == edge
+    assert cli.main(['--goals-dir', str(directory), 'goal', 'run', zero.id]) == 1
+    assert 'power check' in capsys.readouterr().err
+    [check] = power_checks(zero)
+    assert not check['passed'] and 'positive' in check['reason'] and check['claimed_edge_bps'] == edge
+    assert check['trades_closed'] is None  # no dry run for an edge that can never pass
     assert all(check['windows'][w][k] is None for w in ('in_sample', 'holdout') for k in ('trades_expected', 'sd_bps', 'trades_needed', 'years'))
-    with pytest.raises(ValueError, match='power check'):
-        goals.run_goal(zero, identity)
+    assert cli.main(['--goals-dir', str(directory), 'goal', 'power', zero.id]) == 1  # the same record, nonzero for a gated goal
+    assert len(power_checks(zero)) == 1
+    assert [r['type'] for r in goals.history(zero.id)] == ['power_check']
+
+
+def test_zero_trade_dry_run_records_nulls(fresh, snapshot, tmp_path):
+    identity = data.save(snapshot)
     idle = variant(fresh, tmp_path, 'never', entry='close < 0')
     empty = goals.power_check(idle, identity)
     assert not empty['passed'] and empty['trades_closed'] == 0
