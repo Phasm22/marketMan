@@ -389,7 +389,7 @@ def test_daily_missing_fetch_has_json_summary(monkeypatch, tmp_path, capsys):
     assert cli.main(['daily', '--goals-dir', str(tmp_path)]) == 3
     output = capsys.readouterr()
     summary = json.loads(output.out)
-    assert summary == {'snapshot': None, 'session': None, 'goals': 0, 'transitions': [], 'errors': [{'goal': None, 'code': 3, 'message': 'offline'}]}
+    assert summary == {'snapshot': None, 'session': None, 'goals': 0, 'transitions': [], 'errors': [{'goal': None, 'code': 3, 'message': 'offline'}], 'skipped': []}
     assert 'offline' in output.err
 
 
