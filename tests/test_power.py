@@ -329,7 +329,11 @@ def test_scorecard_reads_the_recorded_check(goal, fresh, snapshot, tmp_path, pas
     assert cli.main(['scorecard', '--json', '--goals-dir', str(directory)]) == 0
     assert json.loads(capsys.readouterr().out)['goals'][0]['power']['passed'] is True
     # A grandfathered goal is flagged whatever its check says.
-    informational = goals.power_check(goal, identity)
-    assert informational['informational']
+    # (A separate goal: G-test already holds a gated check with identical inputs, and the same inputs give the same record.)
     other = goals.Goal.model_validate({**full(goal), 'id': 'G-grand'})
-    assert report.scorecard(goals_dir(tmp_path, other))['goals'][0]['flags'] == ['UNDERPOWERED']
+    directory = goals_dir(tmp_path, other)  # G-grand.yaml sorts before G-test.yaml
+    assert report.scorecard(directory)['goals'][0]['flags'] == ['UNDERPOWERED']
+    informational = goals.power_check(other, identity)
+    assert informational['informational']
+    card = report.scorecard(directory)['goals'][0]
+    assert card['id'] == 'G-grand' and card['flags'] == ['UNDERPOWERED'] and card['power']['check'] == informational['id']
