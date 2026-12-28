@@ -34,7 +34,8 @@ daily bars.
   closes and becomes active from the second bar); target at 50% gap retrace; hard exit at the session
   close. One position per symbol per day; no re-entry after a stop.
 - claimed_edge_bps: 40 (working number, TJ-approved for G-005 — SPEC-power section 3). As a proposed
-  addition to the gate path (modeled on SPEC-power section 4's G-005 draft-time checks): published pre-2022
+  addition to the gate path (this spec's proposal, not an existing desk rule or a G-005 precedent —
+  SPEC-power section 3's literature motivates G-005 without deriving its per-trade edge): published pre-2022
   evidence for an overnight/intraday expected-return distinction is to be supplied and verified at gate
   time; none is cited as established here, and no citation pins the magnitude of
   this exact fade. The enforceable test is the gate plus the pre-trial expectancy check under the

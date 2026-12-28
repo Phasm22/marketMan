@@ -15,10 +15,10 @@ strategy positions on only a small fraction of days (exposure is the fraction of
 positions, desk/evaluate.py:21; idle sleeves sit in SPY, desk/engine.py:94-112). The recorded
 matched-random nulls adjudicate each strategy's terminal total return against 4,000 schedules preserving
 its own trade counts and durations (desk/evaluate.py:27-68) — a percentile verdict, not an independence
-estimate. Separately, the recorded time-to-answer figures (564.8 to 1,265.5 trades, 12.16 to 84.29
-equivalent years) are several times the five-year holdout for every goal here — a model-based warning, not
-a measured claim (SPEC-power:37-43 states the power model behind those figures is uncalibrated against the
-verdict null):
+estimate. Separately, the recorded time-to-answer figures (564.8 to 1,265.5 trades; 11.97 to 84.29
+equivalent years across the in-sample records, and 12.16 on G-003's holdout look) are several times the
+five-year holdout for every goal here — a model-based warning, not a measured claim (SPEC-power:37-43
+states the power model behind those figures is uncalibrated against the verdict null):
 
 | Goal | Exposure (run record) | Trades (in-sample) | Time to answer (run record) |
 |---|---|---|---|

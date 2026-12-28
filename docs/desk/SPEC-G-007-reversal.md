@@ -21,10 +21,11 @@ desk/engine.py:35-51 keeps a position open while a symbol stays selected).
   it. No parameter gets tuned to rescue a shortfall.
 - **G-003 (in-sample-only fit):** the rule has no tuned parameter. lookback 5 and rebalance_days 5 are fixed
   pre-registration. The five-session horizon is a draft parameter chosen for weekly-reversal breadth — a
-  literature-derived constant is not claimed. As a proposed addition to the gate path (modeled on
-  SPEC-power section 4's G-005 draft-time checks, where pre-2022 published evidence backs the 40 bps G-005
-  claim at SPEC-power:171-176 and 277-282): published pre-2022 evidence for the reversal effect is to be
-  supplied and verified at gate time; none is cited as established here. 40 bps stays the desk working
+  literature-derived constant is not claimed. As a proposed addition to the gate path (this spec's proposal:
+  the G-005 precedent in SPEC-power section 3 places the momentum literature as motivation for trying the
+  rotation, not as support for the 40 bps magnitude, which is TJ's accepted working number): published
+  pre-2022 evidence for the reversal effect is to be supplied and verified at gate time; none is cited as
+  established here. 40 bps stays the desk working
   number (the G-005 working-number discussion TJ accepted, SPEC-power section 3), and the enforceable tests
   are the gate and the expectancy check. The strategy is registered once and the first trial runs on it
   unchanged.
