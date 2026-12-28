@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .strategy import Indicator, indicator, signals
+from .strategy import Indicator, indicator, signals, trailing_return
 
 
 @dataclass
@@ -15,8 +15,46 @@ class Result:
     sleeve_equity: np.ndarray
 
 
+def rotation_picks(panel, strategy):
+    """Symbols held after each rebalance close, by window index (decisions use data through that close only).
+
+    Rebalances fall on the first session and every `rebalance_days` sessions after. Eligible symbols have a finite
+    trailing `ret(lookback)` above `floor`; they rank by return descending, ties by symbol ascending, and the top
+    `top` are held. A symbol without `lookback` sessions of history is simply absent from that ranking."""
+    rule = strategy.rotation
+    locations = {s: df.index.get_indexer(panel.dates) for s, df in panel.frames.items()}
+    returns = {s: trailing_return(df, rule.lookback) for s, df in panel.frames.items()}
+    picks = {}
+    for t in range(0, len(panel.dates), rule.rebalance_days):
+        ranked = sorted((-returns[s][locations[s][t]], s) for s in panel.frames
+                        if np.isfinite(returns[s][locations[s][t]]) and returns[s][locations[s][t]] > rule.floor)
+        picks[t] = [s for _, s in ranked[:rule.top]]
+    return picks
+
+
+def rotation_schedule(panel, strategy):
+    """Fill each decision at the next open; a symbol still picked at the next rebalance keeps its trade."""
+    T, picks = len(panel.dates), rotation_picks(panel, strategy)
+    schedules = {s: [] for s in panel.frames}
+    opened = {}
+    for t, chosen in picks.items():
+        fill = t + 1
+        if fill >= T:
+            break
+        for symbol in panel.frames:
+            if symbol in opened and symbol not in chosen:
+                schedules[symbol].append((opened.pop(symbol), fill))
+            elif symbol not in opened and symbol in chosen:
+                opened[symbol] = fill
+    for symbol, a in opened.items():
+        schedules[symbol].append((a, None))
+    return schedules
+
+
 def schedule(panel, strategy):
     """Indices refer to the window; history is available only to indicators."""
+    if strategy.rotation is not None:
+        return rotation_schedule(panel, strategy)
     schedules = {}
     for symbol, df in panel.frames.items():
         entry, exit_signal = signals(df, strategy)

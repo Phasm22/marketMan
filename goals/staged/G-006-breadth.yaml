@@ -1,0 +1,14 @@
+# STAGED, not enabled: this lives under goals/staged/ so `desk daily` (which reads goals/*.yaml) never loads it.
+# Move it up into goals/ only with its own passing power check (docs/desk/SPEC-power.md sections 1 and 4).
+# The claimed edge repeats G-005's working number as a placeholder; set the real one at gate time.
+id: G-006
+title: Momentum rotation on a wider ETF universe
+hypothesis: The G-005 rotation on roughly 38 ETFs across sectors, countries and asset classes has enough decorrelated trades to answer the edge question inside the five-year holdout.
+strategy: strategies/G-006-breadth.yaml
+claimed_edge_bps: 40
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 10

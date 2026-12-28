@@ -1,0 +1,31 @@
+# G-005 universe, per docs/desk/SPEC-power.md section 3. Every symbol is hindsight: false.
+# First prints in the comments are the spec's figures; verify each against the snapshot at gate time on the host:
+# a symbol starting after 2005 truncates the common panel for everyone (data.panel intersects dates).
+# Survivorship: drawn from funds listed today; ETFs closed before 2026 are absent (SPEC-power.md section 4).
+name: ETF momentum rotation, top 3 of 24
+universe:
+  - {symbol: SPY, reason: US large cap, hindsight: false}        # 1993
+  - {symbol: QQQ, reason: US large-cap growth, hindsight: false} # 1999
+  - {symbol: IWM, reason: US small cap, hindsight: false}        # 2000
+  - {symbol: XLE, reason: SPDR energy sector, hindsight: false}  # 1998
+  - {symbol: XLF, reason: SPDR financial sector, hindsight: false}
+  - {symbol: XLK, reason: SPDR technology sector, hindsight: false}
+  - {symbol: XLV, reason: SPDR health care sector, hindsight: false}
+  - {symbol: XLI, reason: SPDR industrial sector, hindsight: false}
+  - {symbol: XLY, reason: SPDR consumer discretionary sector, hindsight: false}
+  - {symbol: XLP, reason: SPDR consumer staples sector, hindsight: false}
+  - {symbol: XLB, reason: SPDR materials sector, hindsight: false}
+  - {symbol: XLU, reason: Utilities sector (the ninth sector and the defensive leg), hindsight: false} # Dec 2004 per spec; verify
+  - {symbol: TLT, reason: Long Treasuries (the bond leg), hindsight: false}                           # 2002
+  - {symbol: IEF, reason: Intermediate Treasuries (the bond leg), hindsight: false}                   # 2002
+  - {symbol: GLD, reason: Gold (the commodity and safe-haven leg), hindsight: false}                  # Nov 2004; verify
+  - {symbol: EFA, reason: Developed markets outside North America, hindsight: false}                # 2001
+  - {symbol: EEM, reason: Emerging markets equity, hindsight: false}                                # 2003
+  - {symbol: EWJ, reason: Japan sleeve with its own cycle, hindsight: false}                        # 1996
+  - {symbol: EWZ, reason: Brazil sleeve with its own cycle, hindsight: false}                       # 2000
+  - {symbol: EWG, reason: Germany sleeve with its own cycle, hindsight: false}                      # 1996
+  - {symbol: EWU, reason: United Kingdom sleeve with its own cycle, hindsight: false}               # 1996
+  - {symbol: EWA, reason: Australia sleeve with its own cycle, hindsight: false}                     # 1996
+  - {symbol: VNQ, reason: US REITs (the real-estate leg), hindsight: false}                          # Sep 2004; verify
+  - {symbol: IYR, reason: US REITs (the real-estate leg), hindsight: false}                          # Jun 2000; verify
+rotation: {lookback: 126, top: 3, rebalance_days: 5, floor: 0.0}

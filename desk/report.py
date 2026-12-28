@@ -3,6 +3,32 @@ from . import data, goals
 from .common import state
 
 
+def power(check):
+    """The latest power_check record as scorecard fields; all null (never recomputed) when the goal has none."""
+    keys = ('trades_needed', 'trades_expected', 'years', 'ok')
+    windows = (check or {}).get('windows') or {}
+    return {'check': check['id'] if check else None, 'passed': check['passed'] if check else None,
+            'informational': check['informational'] if check else None, 'reason': check['reason'] if check else None,
+            'sd_bps': (windows.get('in_sample') or {}).get('sd_bps'),
+            'windows': {w: {k: (windows.get(w) or {}).get(k) for k in keys} for w in ('in_sample', 'holdout')}}
+
+
+def current_check(goal, records):
+    """The latest recorded check for what the goal would run NOW: its selected strategy, windows, edge, budget and engine.
+
+    Another strategy's (or another window's) pass or failure is not this goal's; with no matching record it is None.
+    Snapshots differ night to night, so the newest matching record on any snapshot stands for the goal."""
+    try:
+        spec = goals.selected(goal, records)
+    except Exception:  # a strategy file that cannot load has no current check
+        return None
+    windows, engine = goals.config(goal)['windows'], goals.engine_hash()  # an old engine's check cannot authorize a run
+    return next((r for r in reversed(records)
+                 if r['type'] == 'power_check' and r['strategy_id'] == spec.id and r.get('goal_windows') == windows
+                 and r['claimed_edge_bps'] == goal.claimed_edge_bps and r['trial_budget'] == goal.trial_budget
+                 and r.get('engine_hash') == engine), None)
+
+
 def scorecard(directory=None):
     all_records = [r['payload'] for r in goals.ledger()]
     cards = []
@@ -12,9 +38,12 @@ def scorecard(directory=None):
         runs = {stage: next((r for r in reversed(records) if r['type'] == 'run' and r['stage'] == stage), None)
                 for stage in ('in_sample', 'holdout', 'paper_forward')}
         latest = next((r for r in reversed(records) if r['type'] == 'run'), {})
+        check = current_check(goal, records)
         cards.append({'id': goal.id, 'title': goal.title, 'hypothesis': goal.hypothesis, 'stage': stage, 'status': status,
                       'trials': {'used': len(goals.trials(records)), 'budget': goal.trial_budget},
-                      'holdout_looks': len(goals.holdouts(records)), 'time_to_answer': latest.get('time_to_answer'), 'runs': runs})
+                      'holdout_looks': len(goals.holdouts(records)), 'time_to_answer': latest.get('time_to_answer'), 'runs': runs,
+                      'claimed_edge_bps': goal.claimed_edge_bps, 'grandfathered': goal.grandfathered,
+                      'power': power(check), 'flags': ['UNDERPOWERED'] if goal.grandfathered or (check and not check['passed']) else []})
     # Count all recorded goals, including ones no longer in the goals directory.
     trial_pairs = {(r['goal'], r['strategy_id']): r['goal_config']['trial_budget'] for r in all_records if r['type'] == 'run' and r['stage'] == 'in_sample'}
     looks = {(r['goal'], r['strategy_id']) for r in all_records if r['type'] == 'run' and r['stage'] == 'holdout'}
@@ -26,9 +55,17 @@ def scorecard(directory=None):
 
 
 def markdown(card):
-    lines = ['| Goal | Stage | Status | Trials | Holdout looks |', '|---|---|---|---|---|']
+    lines = ['| Goal | Stage | Status | Trials | Holdout looks | Flags |', '|---|---|---|---|---|---|']
     for goal in card['goals']:
-        lines.append(f"| {goal['id']} — {goal['title']} | {goal['stage']} | {goal['status']} | {goal['trials']['used']}/{goal['trials']['budget']} | {goal['holdout_looks']} |")
+        lines.append(f"| {goal['id']} — {goal['title']} | {goal['stage']} | {goal['status']} | {goal['trials']['used']}/{goal['trials']['budget']} | {goal['holdout_looks']} | {' '.join(goal['flags'])} |")
+    lines += ['', '| Goal | Edge (bps) | σ (bps) | Window | Needed | Expected | Years | Pass |', '|---|---|---|---|---|---|---|---|']
+    for goal in card['goals']:
+        p = goal['power']
+        for window, w in p['windows'].items():
+            if p['check'] is None:
+                lines.append(f"| {goal['id']} | {goal['claimed_edge_bps']} | unavailable | {window} | unavailable | unavailable | unavailable | unavailable |")
+            else:
+                lines.append(f"| {goal['id']} | {goal['claimed_edge_bps']} | {p['sd_bps']} | {window} | {w['trades_needed']} | {w['trades_expected']} | {w['years']} | {w['ok']} |")
     for goal in card['goals']:
         for run in goal['runs'].values():
             if run:

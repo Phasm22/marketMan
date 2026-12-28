@@ -18,6 +18,7 @@ def main(argv=None):
     snapshot.add_parser('show').add_argument('snapshot', nargs='?')
     goal = commands.add_parser('goal').add_subparsers(dest='action', required=True)
     goal.add_parser('run').add_argument('goal')
+    goal.add_parser('power').add_argument('goal')
     iterate = goal.add_parser('iterate')
     iterate.add_argument('goal')
     iterate.add_argument('--strategy', required=True)
@@ -48,6 +49,8 @@ def main(argv=None):
         if args.command == 'daily':
             output = forward.daily(args.goals_dir, args.jobs)
             print(json.dumps(output, sort_keys=True, allow_nan=False))
+            for skip in output['skipped']:
+                print(f"desk: {skip['goal']}: skipped (stays draft): {skip['message']}", file=sys.stderr)
             for error in output['errors']:
                 print(f"desk: {error['goal'] or 'data'}: {error['message']}", file=sys.stderr)
             return max([0]+[e['code'] for e in output['errors']])
@@ -71,6 +74,10 @@ def main(argv=None):
                 raise ValueError(f'unknown goal {args.goal}')
             if args.action == 'run':
                 output = goals.run_goal(goal)
+            elif args.action == 'power':
+                output = check = goals.power_check(goal)
+                print(json.dumps(output, sort_keys=True, allow_nan=False))
+                return 0 if check['passed'] or check['informational'] else 1
             elif args.action == 'iterate':
                 goals.iterate(goal, args.strategy)
                 output = {'goal': goal.id, 'event': 'iterate'}

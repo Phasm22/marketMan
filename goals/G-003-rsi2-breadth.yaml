@@ -9,3 +9,4 @@ windows:
   in_sample: [2005-01-03, 2021-12-31]
   holdout: [2022-01-03, 2026-12-24]
 trial_budget: 10
+grandfathered: true

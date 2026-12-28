@@ -63,6 +63,7 @@ looks and expected lucky in-sample passes (the sum of `0.05 / trial_budget` over
 
 **Time to answer.** Every goal shows how many trades and years it needs to detect its claimed edge (95% confidence, 80%
 power). A goal that needs 20 years says so before it starts.
+The per-window power gate that enforces this at draft is specified in [SPEC-power.md](SPEC-power.md).
 
 **Universe honesty.** Symbols carry a one-line reason they were chosen. Single stocks picked today are flagged `hindsight`:
 question 2 is then reported and can't pass, because random timing on NVDA/AAPL/MSFT beats SPY's CAGR 99% of the time.
