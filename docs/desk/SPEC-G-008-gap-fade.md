@@ -12,10 +12,10 @@ minute-bar engine.
 
 ## Why minute bars, and why it parks
 
-The declared bar family is required by TJ's persona-pipeline amendments (the comment quoted in the brief).
-The card's comment thread further records — as Hermes's amendment note, not TJ's words and not verified —
-that minute-bar engine card t_487b7138 "changes trade rates 10–25×" and that daily-bar assumptions would
-understate this rule's trade rate. A same-day entry and exit is not
+The declared bar family follows TJ's persona-pipeline amendments (the comment quoted in the brief). The
+card's comment thread also notes, unverified here, that the planned minute-bar engine card t_487b7138
+"changes trade rates 10–25×" and that daily-bar assumptions would understate this rule's trade rate; the
+repo supports only that the current daily engine cannot express same-day fills (desk/engine.py:54-85). A same-day entry and exit is not
 expressible in the current daily-bar engine (`desk/engine.py` schedules enter/exit at session boundaries;
 the proposed rule itself adds exit precision only, not entries). So this spec is written now, parked until
 that engine lands and calibrates; its power check happens under that engine after calibrate — never on
@@ -33,10 +33,10 @@ daily bars.
 - Exits: stop at twice the range of that first completed bar (the stop is only knowable after the bar
   closes and becomes active from the second bar); target at 50% gap retrace; hard exit at the session
   close. One position per symbol per day; no re-entry after a stop.
-- claimed_edge_bps: 40 (working number, TJ-approved for G-005 — SPEC-power section 3). Published pre-2022
-  evidence for an overnight/intraday expected-return distinction is to be supplied and verified at gate time
-  per the persona-pipeline amendments on card t_fe63b1d3 (a gate-time check in TJ's pipeline design, not desk
-  code); none is cited as established here, and no citation pins the magnitude of
+- claimed_edge_bps: 40 (working number, TJ-approved for G-005 — SPEC-power section 3). As a proposed
+  addition to the gate path (modeled on SPEC-power section 4's G-005 draft-time checks): published pre-2022
+  evidence for an overnight/intraday expected-return distinction is to be supplied and verified at gate
+  time; none is cited as established here, and no citation pins the magnitude of
   this exact fade. The enforceable test is the gate plus the pre-trial expectancy check under the
   minute-bar engine (net expectancy after 5 bps/side at or above the claim), the same addition SPEC-G-007
   proposes.
@@ -87,10 +87,11 @@ trial_budget: 10
 1. Minute-bar engine card t_487b7138 builds, merges, `desk calibrate` passes on its engine hash.
 2. Verify on the host: minute-bar history for SPY and QQQ covering the in-sample window exists in the
    snapshot (first prints and survivorship for the minute-bar series are unverified today).
-3. Dry-run power gate passes in both windows at α = 0.05/10, and the pre-trial net-expectancy check passes.
-4. Side support and edge cases, decided at the engine card: fading a downward gap is a long entry, fading an
+3. Side support and edge cases, decided at the engine card: fading a downward gap is a long entry, fading an
    upward gap needs a short — desk/engine.py:107-127 implements long returns only and SPEC-power:211-216
    excludes shorting from the current desk scope, so the engine card either adds short-side support or the
    rule is restricted to long-only fades (upward-gap fades cannot run until then). The entry rule also needs
-   a defined skip when the first completed bar has already reached the 50% target.
+   a defined skip when the first completed bar has already reached the 50% target. Both decisions determine
+   which fills count toward the gate, so they precede the dry run.
+4. Dry-run power gate passes in both windows at α = 0.05/10, and the pre-trial net-expectancy check passes.
 5. TJ un-parks and enables the goal; only then does trial 1 spend.

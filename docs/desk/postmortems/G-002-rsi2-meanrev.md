@@ -33,8 +33,8 @@ passed, exposure_matched_hold 0.7250762192094209 (passed, reported only).
    (benchmark-idle) expectancy_bps 17.74898207720007 sits under the claimed_edge_bps of 20 with cost_bps 5.
    Note what each test sees: desk/evaluate.py:147-160 sends the cash-mode book's total returns to the null,
    while the benchmark-idle metrics above are the reported headline — so the null failure is about the
-   strategy's full return path against matched-random timing, not a shortfall of the 17.7 bps figure as
-   such. The exposure hurdle is a separate, additional comparison: docs/desk/SPEC.md's pressure table finds
+   strategy's terminal total return against matched-random timing, not a shortfall of the 17.7 bps figure
+   as such. The exposure hurdle is a separate, additional comparison: docs/desk/SPEC.md's pressure table finds
    that at 12% exposure a strategy needs roughly +130 bps/trade more to match SPY, and revised gates detect
    a planted 20 bps edge on nine ETFs only 9% of the time — thin claims on thin exposure are hard to
    certify, which is why the draft power gate exists.

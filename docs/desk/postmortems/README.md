@@ -12,10 +12,13 @@ those records and labeled as such.
 
 All three goals claim a 20 bps/trade edge, run long-only daily-bar rules with `idle: benchmark`, and hold
 strategy positions on only a small fraction of days (exposure is the fraction of sleeve-sessions in strategy
-positions, desk/evaluate.py:21; idle sleeves sit in SPY, desk/engine.py:94-112). On the desk's power model,
-low strategy exposure and few closed trades mean few effective bets, so the matched-random null adjudicates
-on thin evidence and the claimed edge takes decades to resolve — a model-based warning, not a measured
-independence claim (the gate's inputs are trade counts and dispersion, desk/evaluate.py:71-89):
+positions, desk/evaluate.py:21; idle sleeves sit in SPY, desk/engine.py:94-112). The recorded
+matched-random nulls adjudicate each strategy's terminal total return against 4,000 schedules preserving
+its own trade counts and durations (desk/evaluate.py:27-68) — a percentile verdict, not an independence
+estimate. Separately, the recorded time-to-answer figures (564.8 to 1,265.5 trades, 12.16 to 84.29
+equivalent years) are several times the five-year holdout for every goal here — a model-based warning, not
+a measured claim (SPEC-power:37-43 states the power model behind those figures is uncalibrated against the
+verdict null):
 
 | Goal | Exposure (run record) | Trades (in-sample) | Time to answer (run record) |
 |---|---|---|---|
@@ -51,7 +54,7 @@ provenance note above):
   The ledger's run-key hash is the authoritative one per run — `desk replay` refuses when the saved
   `engine_hash` differs from the current one (desk/goals.py:369-375), and a power check from an old engine
   cannot authorize a run (desk/report.py:25).
-- Observed records: the calibration entry at 2026-12-27T19:04:35Z and run `R-4fc0255e4e65` record
+- The 2026-12-28 reads reported: the calibration entry at 2026-12-27T19:04:35Z and run `R-4fc0255e4e65` record
   `engine_hash` `773afe0daecafc1222766b07df952340d6e2e77392a4b92bb47f9c7b299ccf75` (git_sha
   `9b3135927899fc63f69714d2bc4e1e85eeb0b93e`, snapshot `7f1ff76e8c084dc3…`); the scorecard's run key for
   `R-9cd7b7a58ff9` on the same snapshot records `e5f84254a9c57256ddd3d4e7863e6d463c9c5af316e7fd9a9cafd722d93b99d0`
@@ -73,18 +76,20 @@ provenance note above):
   decision (they are grandfathered UNDERPOWERED with budgets kept, and any new run re-gates on the current
   engine's calibration).
 
-Conclusion: the recorded hash changed between the two G-002 runs and again at PR #9. The hash covers desk
-source and library versions (desk/goals.py:82-87), so a changed digest alone cannot identify what changed —
-or even that the desk code changed; and desk/report.py:50-54 checks only the latest calibration for the
-current hash, so the records at hand cannot establish which calibration preceded each historical run. What
-the records do show: a passing calibration at 2026-12-27T19:04:35Z, a passing recalibration after PR #9,
-and no recorded verdict counted without a passing calibration. Whether G-002/3/4's verdicts deserve a
-re-check under the current engine is the open question for TJ above (they are grandfathered UNDERPOWERED
-with budgets kept, and any new run re-gates on the current engine's calibration).
+Conclusion, from what the 2026-12-28 reads reported (each item is a report of a read, verifiable only by
+re-reading the same outputs on the host — the ledger is stored externally, desk/goals.py:90-98): the
+run-key hash reported for the two G-002 runs differs, and the hash covers desk source and library versions
+(desk/goals.py:82-87), so a changed digest alone cannot identify what changed — or even that the desk code
+changed. The reads reported a passing calibration before PR #9 and a passing recalibration after it, and
+they reported no counted verdict without a passing calibration; desk/report.py:50-54 checks only the latest
+calibration for the current hash, so nothing here re-validates or re-dates historical verdicts. Whether
+G-002/3/4's verdicts deserve a re-check under the current engine is the open question for TJ above (they
+are grandfathered UNDERPOWERED with budgets kept, and any new run re-gates on the current engine's
+calibration).
 
 ## Feeding G-006 (staged breadth goal)
 
-G-006 is taken (SPEC-power decision D4; `goals/staged/G-006-breadth.yaml` — the country and asset-class
+G-006 is taken (SPEC-power section 4; `goals/staged/G-006-breadth.yaml` — the country and asset-class
 names are in `strategies/G-006-breadth.yaml`, which the staged goal references). The candidate axes in docs/desk/SPEC-power.md section 4 — completing the
 SPDR set (XME, XHB if pre-2005 in the snapshot), the country axis (EWM, EWS, EWT, EWW, EWH, EWP, EWI, EWL,
 EWQ, EPP), and the asset-class axis (LQD, TIP, SHY, ICF) — need first-print and survivorship verification on
