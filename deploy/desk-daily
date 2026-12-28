@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""After the close: run the desk, refresh one scorecard view, push only on a stage change or an error.
+"""After the close: run the desk, recalibrate after an engine change, refresh one scorecard view,
+push only on a stage change or an error.
 
-Exit code is the desk's (3 = data missing, systemd retries), or 1 if publishing or notifying failed.
+Exit code is the desk's (3 = data missing, systemd retries), or 1 if calibration, publishing or notifying failed.
 """
 from datetime import date
 import json
@@ -14,7 +15,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 STATE = Path(os.environ.get('DESK_STATE', '~/.local/state/desk')).expanduser()
 PLUGIN = Path.home()/'.hermes/plugins/palindrome-views'
-VIEWS = Path.home()/'.hermes/views'
+VIEWS = Path(os.environ.get('DESK_VIEWS', '~/.hermes/views')).expanduser()
 BASE = 'https://palindrome.taile4907b.ts.net:8445'
 WORDS = {'draft': 'not started', 'in_sample': 'in-sample', 'holdout': 'holdout', 'paper_forward': 'paper forward',
          'passed': 'passed', 'edge_only': 'edge, not worth leaving the index', 'failed': 'failed', 'retired': 'retired'}
@@ -24,6 +25,38 @@ GATES = {'matched_random_null': 'Beats random timing', 'sharpe': 'Sharpe vs SPY'
 
 def desk(*args):
     return subprocess.run([str(REPO/'.venv/bin/desk'), *args], capture_output=True, text=True, cwd=REPO)
+
+
+def needs_calibration(card):
+    """True when the scorecard's controls do not cover this engine: no calibration yet, the last one
+    was run on other engine code, or the last one for this engine failed (so a broken evaluator is retried daily)."""
+    last = card.get('last_calibration')
+    return not last or last.get('engine_hash') != card['engine_hash'] or not last.get('passed')
+
+
+def calibrate():
+    """Run `desk calibrate`; return None on a pass, else the error message."""
+    run = desk('calibrate')
+    print(run.stdout, end='')
+    print(run.stderr, end='', file=sys.stderr)
+    try:
+        result = json.loads(run.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        result = {}
+    if run.returncode == 0 and result.get('passed') is True:
+        return None
+    if result:
+        return (f"calibration failed (exit {run.returncode}): no-edge {pct(result.get('no_edge_pass_rate'))}, "
+                f"planted {pct(result.get('planted_pass_rate'), 0)}")
+    return f"calibration failed (exit {run.returncode}): {(run.stderr.strip().splitlines() or ['no output'])[-1]}"
+
+
+def scorecard():
+    score = desk('scorecard', '--json')
+    if score.returncode:
+        print(score.stderr, file=sys.stderr)
+        raise SystemExit(score.returncode)
+    return json.loads(score.stdout)
 
 
 def pct(value, digits=1):
@@ -127,18 +160,27 @@ def main():
     print(run.stdout, end='')
     print(run.stderr, end='', file=sys.stderr)
     result = json.loads(run.stdout.splitlines()[-1])
-    score = desk('scorecard', '--json')
-    if score.returncode:
-        print(score.stderr, file=sys.stderr)
-        raise SystemExit(score.returncode)
-    url = publish(json.loads(score.stdout))
+    card, failed = scorecard(), None
+    if needs_calibration(card):
+        last = card['last_calibration'] or {}
+        print(f"engine {card['engine_hash'][:12]}, last calibration {(last.get('engine_hash') or 'none')[:12]} "
+              f"passed={last.get('passed')}: recalibrating", file=sys.stderr)
+        failed = calibrate()
+        card = scorecard()
+        if not failed and not card['verdicts_valid']:
+            failed = 'calibration recorded but the scorecard still marks verdicts invalid'
+    url = publish(card)
     print(url)
     if result['transitions']:
         last = {t['goal']: t['to'] for t in result['transitions']}
         notify('Paper desk', '; '.join(f'{g}: {WORDS[to]}' for g, to in last.items()), url)
-    if run.returncode and run.returncode != 3:
-        notify('Paper desk error', '; '.join(f"{e['goal'] or 'data'}: {e['message']}" for e in result['errors'])[:400], url)
-    return run.returncode
+    errors = [f"{e['goal'] or 'data'}: {e['message']}" for e in result['errors']] if run.returncode and run.returncode != 3 else []
+    if failed:
+        print(f'desk-daily: {failed}', file=sys.stderr)
+        errors.append(f'controls: {failed}')
+    if errors:
+        notify('Paper desk error', '; '.join(errors)[:400], url)
+    return run.returncode or (1 if failed else 0)
 
 
 if __name__ == '__main__':
