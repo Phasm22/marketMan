@@ -6,21 +6,26 @@ advancing proposal · NOT enabled — nothing runs until the draft power gate pa
 ## Proposal (one line)
 
 Rank liquid ETFs by the past week's return, always hold the five biggest losers (bottom-N cross-sectional
-rotation, weekly rebalance, equal sleeves, long-only): weekly-reversal breadth produces many decorrelated
-trades and a trade rate the null can work with.
+rotation, weekly rebalance, equal sleeves, long-only). The hypothesis: weekly-reversal breadth produces
+enough closed trades for the null to adjudicate. Whether that trade rate materializes — and whether the
+trades are decorrelated — is exactly what the gate measures, not a promise (SPEC-power:37-43, 203-206 warn
+that simultaneous rotation exits can violate independence and that a wider candidate list does not itself
+raise trade counts; desk/engine.py:35-51 keeps a position open while a symbol stays selected).
 
 ## Why this shape (failure modes avoided)
 
 - **G-002 (edge below costs, thin claim):** claims 40 bps/trade net — the working number TJ accepted for
-  G-005 (SPEC-power section 1, "40 bps/trade net") — instead of 20. Net expectancy after 5 bps/side is the
+  G-005 (SPEC-power section 3) — instead of 20. Net expectancy after 5 bps/side is the
   risk; see the pre-trial expectancy check below, which this spec adds because the gate alone does not test
   it. No parameter gets tuned to rescue a shortfall.
 - **G-003 (in-sample-only fit):** the rule has no tuned parameter. lookback 5 and rebalance_days 5 are fixed
   pre-registration. The five-session horizon is a draft parameter chosen for weekly-reversal breadth — a
   literature-derived constant is not claimed. Published pre-2022 evidence for the reversal effect is to be
-  supplied and verified at gate time per the desk's pre-2022 published-evidence bar; none is cited as
-  established here. 40 bps stays the desk working number, and the enforceable tests are the gate and the
-  expectancy check. The strategy is registered once and the first trial runs on it unchanged.
+  supplied and verified at gate time per the persona-pipeline amendments on card t_fe63b1d3 (a gate-time
+  check in TJ's pipeline design, not desk code — desk/goals.py:264-308 implements the power check only);
+  none is cited as established here. 40 bps stays the desk working number (the G-005 working-number
+  discussion TJ accepted, SPEC-power section 3), and the enforceable tests are the gate and the expectancy
+  check. The strategy is registered once and the first trial runs on it unchanged.
 - **G-004 (exposure too thin, few effective bets):** the failure mode here is declared honestly: the
   rotation engine gives every universe symbol its own sleeve and leaves unselected sleeves idle
   (desk/engine.py:35-51,99-131), so holding the bottom 5 of 24 means measured strategy exposure of about
@@ -79,8 +84,9 @@ so runs made before the change can no longer replay — calibrate-on-new-hash is
   arithmetic above; time parked in SPY by `idle: benchmark` is not strategy exposure). The gate's dry run
   does not measure exposure — it computes closed-trade counts and dispersion (desk/goals.py:264-292); the
   sleeve arithmetic above is the declaration.
-- expected trades/year: assumption, on the order of a couple hundred closed trades (weekly churn of the
-  bottom-5 set across 24 ETFs). For scale, the gate's fixture formula at σ = 120 bps needs roughly a
+- expected trades/year: hypothesis, on the order of a couple hundred closed trades (weekly churn of the
+  bottom-5 set across 24 ETFs), to be verified by the dry run — a wider universe does not itself raise the
+  count (SPEC-power:203-206). For scale, the gate's fixture formula at σ = 120 bps needs roughly a
   hundred trades per window at a 40 bps claim (desk/evaluate.py:96-103); TJ's card records G-005's gate as
   2,218 trades needed vs 167 expected in holdout. Full-precision G-005 power_check values (sigma_bps
   551.1136564971215, 2217.497307107937 trades needed) are appendix-sourced and were not re-verified in

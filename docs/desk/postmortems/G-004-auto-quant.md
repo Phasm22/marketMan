@@ -33,11 +33,13 @@ exposure_matched_hold 0.320060975598774.
 
 ## Why the null missed
 
-1. **The seat knew the bar but not any result.** The seed proposal (docs/desk/SPEC.md identifies trial 1 as
-   the committed seed) was written before the goal had any ledger record — quant/seat.py permits seeding
-   only before records exist, and supplies the matched-random threshold up front (quant/seat.py:76-84) with
-   no prior results attached. Trial 1 therefore missed the bar without any optimization feedback. Its next
-   proposals are different: quant/seat.py:57-85 builds their brief from previous in-sample results — gates
+1. **The seed saw a cross-goal result, but no G-004 result to optimize against.** The seed proposal
+   (docs/desk/SPEC.md identifies trial 1 as the committed seed) was written before the goal had any ledger
+   record — quant/seat.py permits seeding only before records exist — and it was informed by G-002's
+   recorded outcome: quant/seat.py:76-84 supplies the matched-random threshold, and quant/seat.py:82 with
+   strategies/G-004-trial-01.yaml:1-7 cites G-002's 90.7% null as the reason for widening the universe and
+   tightening the trigger. What it did not have is any prior G-004 trial result to optimize against. Its
+   next proposals are different: quant/seat.py:57-85 builds their brief from previous in-sample results — gates
    and bars included, holdout numbers withheld — so those proposals will optimize against in-sample metrics
    they can see. Passing sharpe 0.559718838222116 vs 0.5544369582382855 and cagr 0.1058032681305523 vs
    0.10496907645523201 by margins that thin is the metric profile the in-sample bars reward.

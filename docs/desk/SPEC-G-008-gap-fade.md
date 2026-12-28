@@ -12,10 +12,10 @@ minute-bar engine.
 
 ## Why minute bars, and why it parks
 
-The persona-pipeline amendments on card t_fe63b1d3 (2026-12-27, recorded in the card's comment thread and
-the brief's facts appendix) require a declared bar family. The same comment thread asserts — recorded here
-as its claim, not verified — that the minute-bar engine card t_487b7138 "changes trade rates 10–25×" and
-that daily-bar assumptions would understate this rule's trade rate. A same-day entry and exit is not
+The declared bar family is required by TJ's persona-pipeline amendments (the comment quoted in the brief).
+The card's comment thread further records — as Hermes's amendment note, not TJ's words and not verified —
+that minute-bar engine card t_487b7138 "changes trade rates 10–25×" and that daily-bar assumptions would
+understate this rule's trade rate. A same-day entry and exit is not
 expressible in the current daily-bar engine (`desk/engine.py` schedules enter/exit at session boundaries;
 the proposed rule itself adds exit precision only, not entries). So this spec is written now, parked until
 that engine lands and calibrates; its power check happens under that engine after calibrate — never on
@@ -26,15 +26,17 @@ daily bars.
 - Universe: SPY and QQQ — the two symbols the desk's daily goals already trade. Open item (below):
   minute-bar history for both back to 2005 must exist and be verified; nothing here assumes it is already
   checked, and no liquidity ranking is claimed.
-- Signal: at the open, `abs(open / prior_close − 1) ≥ k`, where k is the 75th percentile of the trailing
-  252-day gap distribution (fixed rule; k is a statistic of history, not a fitted parameter).
+- Signal: at the open, `abs(open / prior_close − 1) ≥ k` — the threshold is on absolute gap size; a
+  signed-gap variant would trigger differently and is not what this spec registers. k is the 75th percentile
+  of the trailing 252-day gap distribution (fixed rule; k is a statistic of history, not a fitted parameter).
 - Entry: fills at the close of the first minute bar after the open, in the direction that closes the gap.
 - Exits: stop at twice the range of that first completed bar (the stop is only knowable after the bar
   closes and becomes active from the second bar); target at 50% gap retrace; hard exit at the session
   close. One position per symbol per day; no re-entry after a stop.
-- claimed_edge_bps: 40 (working number, TJ-approved for G-005). Published pre-2022 evidence for an
-  overnight/intraday expected-return distinction is to be supplied and verified at gate time per the desk's
-  pre-2022 published-evidence bar; none is cited as established here, and no citation pins the magnitude of
+- claimed_edge_bps: 40 (working number, TJ-approved for G-005 — SPEC-power section 3). Published pre-2022
+  evidence for an overnight/intraday expected-return distinction is to be supplied and verified at gate time
+  per the persona-pipeline amendments on card t_fe63b1d3 (a gate-time check in TJ's pipeline design, not desk
+  code); none is cited as established here, and no citation pins the magnitude of
   this exact fade. The enforceable test is the gate plus the pre-trial expectancy check under the
   minute-bar engine (net expectancy after 5 bps/side at or above the claim), the same addition SPEC-G-007
   proposes.
@@ -86,4 +88,9 @@ trial_budget: 10
 2. Verify on the host: minute-bar history for SPY and QQQ covering the in-sample window exists in the
    snapshot (first prints and survivorship for the minute-bar series are unverified today).
 3. Dry-run power gate passes in both windows at α = 0.05/10, and the pre-trial net-expectancy check passes.
-4. TJ un-parks and enables the goal; only then does trial 1 spend.
+4. Side support and edge cases, decided at the engine card: fading a downward gap is a long entry, fading an
+   upward gap needs a short — desk/engine.py:107-127 implements long returns only and SPEC-power:211-216
+   excludes shorting from the current desk scope, so the engine card either adds short-side support or the
+   rule is restricted to long-only fades (upward-gap fades cannot run until then). The entry rule also needs
+   a defined skip when the first completed bar has already reached the 50% target.
+5. TJ un-parks and enables the goal; only then does trial 1 spend.

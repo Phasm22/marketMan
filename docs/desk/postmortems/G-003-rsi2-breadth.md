@@ -40,15 +40,15 @@ decides), cagr 0.08743898331606825 vs 0.10773936218786906 (failed, decides), dra
    desk-wide: desk/report.py sums an allocated-alpha allowance across distinct in-sample trials (the
    expected lucky passes figure, currently 0.0150), and the holdout gate exists to catch exactly this.
 2. **Breadth coincided with the in-sample pass without adding demonstrated edge.** Nine sleeves produced 1063
-   in-sample trades against G-002's 280 and pushed the percentile over the bar. The holdout then showed what
-   the extra trades were worth: expectancy fell from 17.40085228815566 bps in-sample to 14.523596550195496
+   in-sample trades against G-002's 280 and coincided with the percentile clearing the bar. The holdout then
+   showed what the extra trades were worth: expectancy fell from 17.40085228815566 bps in-sample to 14.523596550195496
    bps out-of-sample, and the percentile fell from 0.99675 to 0.86825 — classic in-sample-only fit.
 3. **The holdout could not practically confirm the claim.** On the model's own estimate — time to answer
    12.163457593418814 years against a holdout of about five years (docs/desk/SPEC-power.md "Problem") — the
    fresh-data gate was not practically resolvable at a 20 bps claim; an implication of the model, not a
-   proof. The goal's one decisive holdout look is spent, which is why the record stands rather than the
-   budget.
-4. **The desk worked as designed.** docs/desk/SPEC-power.md section 1 records this outcome in advance:
+   proof. The strategy's one decisive holdout look is spent (a goal may spend up to three across strategies,
+   desk/goals.py:330), which is why the record stands rather than the budget.
+4. **The desk worked as designed.** docs/desk/SPEC-power.md section 1 records this outcome:
    "G-003: holdout already failed cleanly (R-f05004b7ae05). A recorded failure is the desk working as
    designed; the flag marks what the failure was always going to be."
 
@@ -64,7 +64,9 @@ well under the 0.95 the holdout requires.
 - The goal is **dead as specced**: stage `failed`, its one decisive holdout look burned, and the 20 bps claim
   is unresolvable on this holdout (12.16-year time to answer).
 - What survives is the lesson, already encoded in the live gates: a 20 bps claim on daily-bar mean reversion
-  is in-sample lottery tickets; breadth alone buys percentile, not edge. Any successor needs a claim its
+  is in-sample lottery tickets; breadth bought percentile without demonstrating edge — an association across
+  two runs, not a causal claim (desk/evaluate.py:41-68 ranks each strategy against its own matched-random
+  distribution, and SPEC-power:203 leaves breadth's effect on trade counts and power to measurement). Any successor needs a claim its
   power check can support — the desk's working number for new claims is 40 bps/trade net (the G-005
   precedent TJ approved); there is no desk rule imposing a 40 bps minimum (desk/goals.py, desk/evaluate.py
   impose claimed-edge trade-count tests, not a claim floor). See docs/desk/SPEC-G-007-reversal.md.
