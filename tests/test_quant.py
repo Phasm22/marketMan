@@ -5,6 +5,7 @@ import yaml
 
 from desk import data, evaluate, goals
 from desk.common import state
+from power_helpers import full, goal  # noqa: F401  (goal: grandfathered override of the conftest fixture)
 from quant import seat
 
 
@@ -17,7 +18,7 @@ def controls_passed():
 def setup(goal, snapshot, tmp_path, monkeypatch):
     directory = tmp_path/'goals'
     directory.mkdir()
-    (directory/f'{goal.id}.yaml').write_text(yaml.safe_dump(goals.config(goal)))
+    (directory/f'{goal.id}.yaml').write_text(yaml.safe_dump(full(goal)))
     monkeypatch.setattr(seat, 'settings', lambda _: {'universe': ['AAA', 'BBB'], 'model': 'fake', 'attempts': 2})
     data.save(snapshot)
     return goal, directory

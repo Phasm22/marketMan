@@ -1,4 +1,6 @@
 """Performance statistics and matched random-entry controls."""
+from statistics import NormalDist
+
 import numpy as np
 
 from . import engine
@@ -85,6 +87,57 @@ def time_to_answer(sd_excess, claimed_edge_bps, trades_per_year):
         return {'trades': None, 'years': None}
     n = ((1.645 + .842) * sd_excess / (claimed_edge_bps/10000)) ** 2
     return {'trades': float(n), 'years': float(n/trades_per_year)}
+
+
+POWER_Z = .842  # z for 80% power, as in time_to_answer
+MIN_TRADES = 30
+
+
+def power_trades(sd_bps, edge_bps, alpha):
+    """Trades a one-sided test at `alpha` needs for 80% power: ((z(1-alpha) + .842) * sd / edge) ** 2.
+
+    `time_to_answer` hardcodes the holdout alpha; this is the same formula with alpha as a parameter.
+    None when the inputs cannot produce a number (no sd, nonpositive edge)."""
+    if sd_bps is None or edge_bps is None or edge_bps <= 0:
+        return None
+    return float(((NormalDist().inv_cdf(1 - alpha) + POWER_Z) * sd_bps / edge_bps) ** 2)
+
+
+def power_at(trades, sd_bps, edge_bps, alpha):
+    """Power of that one-sided test when `trades` trades are available: Phi(sqrt(n) * edge / sd - z(1-alpha))."""
+    if sd_bps is None or edge_bps is None or edge_bps <= 0 or trades <= 0:
+        return 0.
+    if sd_bps == 0:
+        return 1.
+    return float(NormalDist().cdf(np.sqrt(trades) * edge_bps / sd_bps - NormalDist().inv_cdf(1 - alpha)))
+
+
+def power_gate(edge_bps, trial_budget, sd_bps, closed, in_sessions, holdout_sessions, minimum=MIN_TRADES):
+    """The draft power gate, from a dry run's numbers. Used verbatim by goals.power_check and the pressure script.
+
+    `closed` closed trades over `in_sessions` in-sample sessions; the holdout expectation is that annualized rate times
+    the holdout's length in years. Both windows use alpha = 0.05 / trial_budget at the goal's claimed edge."""
+    alpha = .05 / trial_budget
+    names = ('in_sample', 'holdout')
+    if edge_bps <= 0:  # rejected before any computation; it can never pass
+        return {'passed': False, 'reason': f'claimed edge must be positive (got {edge_bps} bps)',
+                'windows': {w: {'alpha': alpha, 'trades_expected': None, 'sd_bps': None, 'trades_needed': None, 'years': None, 'ok': False} for w in names}}
+    rate = closed * 252 / in_sessions if in_sessions else 0.
+    expected = {'in_sample': float(closed), 'holdout': float(rate * (holdout_sessions / 252))}
+    windows, reasons = {}, []
+    needed = power_trades(sd_bps, edge_bps, alpha)
+    for w in names:
+        ok = expected[w] >= minimum and needed is not None and needed <= expected[w]
+        windows[w] = {'alpha': alpha, 'trades_expected': expected[w], 'sd_bps': sd_bps, 'trades_needed': needed,
+                      'years': float(needed / rate) if needed is not None and rate > 0 else None, 'ok': bool(ok)}
+        if expected[w] < minimum:
+            reasons.append(f'{w}: {expected[w]:.1f} trades expected, minimum {minimum}')
+        elif needed is None:
+            reasons.append(f'{w}: no closed trades to measure sd')
+        elif needed > expected[w]:
+            reasons.append(f'{w}: needs {needed:.1f} trades at {edge_bps} bps, expects {expected[w]:.1f}')
+    passed = all(v['ok'] for v in windows.values())
+    return {'passed': passed, 'reason': None if passed else '; '.join(reasons), 'windows': windows}
 
 
 def row(name, value, required, passed, decides=True):
