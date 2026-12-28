@@ -1,0 +1,75 @@
+# SPEC G-008: opening-gap fade on SPY/QQQ (minute-bar family, PARKED)
+
+Status: draft, 2026-12-28 (card t_fe63b1d3) · persona: mean reversion · persona spend cap: PARKED this cycle
+(only one proposal per persona advances per cycle; G-007 advances) · additionally blocked on the minute-bar
+engine card t_487b7138, which is not built. Nothing here is enabled or spends anything.
+
+## Proposal (one line)
+
+When a liquid ETF opens with an outsized overnight gap, fade it intraday with a fixed pre-registered
+stop/target and a hard same-day close exit — the trade that daily bars cannot express, staged for the
+minute-bar engine.
+
+## Why minute bars, and why it parks
+
+The persona-pipeline amendments require a declared bar family, and the amendments note the minute-bar engine
+(t_487b7138) changes trade rates 10–25× versus daily-bar assumptions. A same-day entry and exit is not
+expressible in the current daily-bar engine (`desk/engine.py` schedules enter/exit at session boundaries).
+So this spec is written now, parked until that engine lands and calibrates; its power check happens under
+that engine after calibrate — never on daily bars, whose assumptions would understate the trade rate.
+
+## Staged rule (all parameters fixed pre-registration, no tuning)
+
+- Universe: SPY, QQQ only — deepest liquidity, pre-2005 first prints, both `hindsight: false`.
+- Signal: at the open, `abs(open / prior_close − 1) ≥ k`, where k is the 75th percentile of the trailing
+  252-day gap distribution (fixed rule; k is a statistic of history, not a fitted parameter).
+- Entry: first minute bar after the open, in the direction that closes the gap.
+- Exits: stop at twice the entry-bar range; target at 50% gap retrace; hard exit at the session close.
+  One position per symbol per day; no re-entry after a stop.
+- claimed_edge_bps: 40 (working number; pre-2022 published evidence that the overnight and intraday sessions
+  carry distinct expected returns: Lou, Polk and Skouras, "A tug of war: Overnight versus intraday expected
+  returns", Journal of Financial Economics 2019 — working paper 2013, pre-2022 either way). The gate's dry
+  run under the minute-bar engine measures net expectancy after 5 bps/side before anything is spent.
+
+## Goal config (goal_config-shaped, for when it un-parks)
+
+```yaml
+id: G-008
+title: Opening-gap fade on SPY and QQQ (minute-bar family)
+hypothesis: >
+  Outsized overnight gaps in SPY and QQQ partially close intraday often enough to beat matched
+  random timing after 5 bps/side costs and to be worth leaving SPY.
+strategy: strategies/G-008-gap-fade.yaml   # minute-bar strategy YAML; shape set by t_487b7138
+claimed_edge_bps: 40
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 10
+```
+
+## Declared fields (persona-pipeline amendment 2)
+
+- expected exposure: low per day (intraday-only, minutes-to-hours); the failure mode is declared, not
+  hidden — the mitigation is trade count, and the gate verifies it under the minute-bar engine.
+- expected trades/year: assumption, roughly 100–150 trigger days across two symbols (a gap above a 75th
+  percentile threshold triggers about a quarter of sessions per symbol); minute-bar exit management adds
+  nothing to trigger count, only to exit precision. The dry run measures; this card does not compute.
+- bar family: minute.
+- claimed_edge_bps: 40, with the citation above; the working-number wording TJ accepted for 40 bps applies.
+
+## Failure modes avoided
+
+- **G-002 (edge below costs):** 40 bps claim with the net-expectancy dry run under the actual bar engine.
+- **G-003 (in-sample-only fit):** threshold, stop, target and exit are fixed pre-registration; one strategy
+  registered once; no in-sample search.
+- **G-004 (exposure too thin / few effective bets):** at the declared trigger rate the null has a large
+  number of effective answers despite low daily exposure — the dry run must confirm ≥80% power in both
+  windows and trades_expected ≥ 30 before a trial, or the spec stays parked.
+
+## Un-park checklist
+
+1. Minute-bar engine card t_487b7138 builds, merges, `desk calibrate` passes on its engine hash.
+2. Dry-run power gate passes in both windows at α = 0.05/10.
+3. TJ un-parks and enables the goal; only then does trial 1 spend.
