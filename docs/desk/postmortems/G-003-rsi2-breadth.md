@@ -1,13 +1,14 @@
 # G-003 post-mortem: RSI2 with broader ETF coverage
 
-2026-12-28 · run records `R-aa37fa2e6c34` (in-sample) and `R-f05004b7ae05` (holdout) · every number quoted
-from the ledger and `desk status`/`desk scorecard` tool output.
+2026-12-28 · run records `R-aa37fa2e6c34` (in-sample) and `R-f05004b7ae05` (holdout) · every number is quoted
+from `desk status` / `desk scorecard --json` tool output of 2026-12-28 (excerpts in the card brief's Facts
+appendix); nothing is computed or rounded here.
 
 ## What ran
 
 Goal `G-003` (goals/G-003-rsi2-breadth.yaml): hypothesis "Nine liquid ETF sleeves provide enough independent
 oversold entries to answer the edge question sooner." Strategy `strategies/rsi2-nine-etfs.yaml`: same RSI2
-rule as G-002 (`rsi2 < 10 and close > sma200`, exits `close > sma5`, `max_days: 10`) across nine ETFs — SPY,
+rule as G-002 (`rsi2 < 10 and close > sma200`, exits `close > sma5`, 10-session cap) across nine ETFs — SPY,
 QQQ, IWM, TLT, GLD, EFA, XLE, XLF, XLK — all `hindsight: false`. claimed_edge_bps 20, cost_bps 5, idle
 benchmark, trial_budget 10, same windows as G-002.
 
@@ -18,7 +19,8 @@ benchmark, trial_budget 10, same windows as G-002.
 | in_sample | R-aa37fa2e6c34 | 0.99675 | 0.995 | True | True |
 | holdout | R-f05004b7ae05 | 0.86825 | 0.95 | False | True |
 
-Goal stage: `failed`. One holdout look burned (desk-wide: 1 of the allowed, expected lucky passes 0.0150).
+Goal stage: `failed`. Holdout looks burned: 1 (desk-wide, scorecard output; the desk's standing allowance for
+chance in-sample passes is expected lucky passes 0.0150 — see the caveat below).
 
 In-sample record: 1063 trades, exposure 0.1039460020768432, sharpe 0.4970140695977359 vs 0.5544369582382855
 (failed, non-deciding), expectancy_bps 17.40085228815566, time_to_answer 749.2567594474652 trades /
@@ -31,14 +33,14 @@ decides), cagr 0.08743898331606825 vs 0.10773936218786906 (failed, decides), dra
 
 ## Why it failed (and why the in-sample pass was the trap)
 
-1. **The in-sample pass was a boundary pass, not a discovery.** 0.99675 vs 0.995 required is a margin of
-   0.00175 percentile points — exactly the luck class the desk counts desk-wide in `expected lucky passes`
-   (docs/desk/SPEC.md: after the trial rule was fixed, the counter exists precisely because boundary
-   in-sample passes happen by chance).
+1. **The in-sample pass was a boundary pass, not a discovery.** 0.99675 against 0.995 required is a pass with
+   no information about whether the edge survives out-of-sample. The desk counters the chance-pass class
+   desk-wide: desk/report.py sums an allocated-alpha allowance across distinct in-sample trials (the
+   expected lucky passes figure, currently 0.0150), and the holdout gate exists to catch exactly this.
 2. **Breadth lifted the in-sample percentile without adding a real edge.** Nine sleeves produced 1063
    in-sample trades against G-002's 280 and pushed the percentile over the bar. The holdout then showed what
    the extra trades were worth: expectancy fell from 17.40085228815566 bps in-sample to 14.523596550195496
-   bps out-of-sample, and the percentile collapsed from 0.99675 to 0.86825 — classic in-sample-only fit.
+   bps out-of-sample, and the percentile fell from 0.99675 to 0.86825 — classic in-sample-only fit.
 3. **The holdout could not have confirmed the claim even in principle.** Time to answer 12.163457593418814
    years against a holdout of about five years (docs/desk/SPEC-power.md "Problem"); at a 20 bps claim the
    fresh-data gate was never resolvable for this family.
@@ -58,8 +60,9 @@ well under the 0.95 the holdout requires.
 - The goal is **dead as specced**: stage `failed`, its one decisive holdout look burned, and the 20 bps claim
   is unresolvable on this holdout (12.16-year time to answer).
 - What survives is the lesson, already encoded in the live gates: a 20 bps claim on daily-bar mean reversion
-  is in-sample lottery tickets; breadth alone buys percentile, not edge. Any successor must claim 40 bps
-  with pre-2022 published evidence and pass the draft power gate in both windows before spending — see
-  docs/desk/SPEC-G-007-reversal.md.
+  is in-sample lottery tickets; breadth alone buys percentile, not edge. Any successor needs a claim its
+  power check can support — the desk's working number for new claims is 40 bps/trade net (the G-005
+  precedent TJ approved); there is no desk rule imposing a 40 bps minimum (desk/goals.py, desk/evaluate.py
+  impose claimed-edge trade-count tests, not a claim floor). See docs/desk/SPEC-G-007-reversal.md.
 - Open question for TJ: keep G-003 as the `UNDERPOWERED` flag only (its ledger value is the clean holdout
   failure), or retire it from the scorecard?

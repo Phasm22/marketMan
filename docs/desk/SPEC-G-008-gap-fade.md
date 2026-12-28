@@ -12,24 +12,29 @@ minute-bar engine.
 
 ## Why minute bars, and why it parks
 
-The persona-pipeline amendments require a declared bar family, and the amendments note the minute-bar engine
-(t_487b7138) changes trade rates 10–25× versus daily-bar assumptions. A same-day entry and exit is not
-expressible in the current daily-bar engine (`desk/engine.py` schedules enter/exit at session boundaries).
-So this spec is written now, parked until that engine lands and calibrates; its power check happens under
-that engine after calibrate — never on daily bars, whose assumptions would understate the trade rate.
+The persona-pipeline amendments (card comment, 2026-12-27) require a declared bar family and state:
+"bar family (daily vs minute-bar — minute-bar engine t_487b7138 changes trade rates 10–25× and daily-bar
+assumptions understate)". A same-day entry and exit is not expressible in the current daily-bar engine
+(`desk/engine.py` schedules enter/exit at session boundaries). So this spec is written now, parked until
+that engine lands and calibrates; its power check happens under that engine after calibrate — never on
+daily bars, whose assumptions would understate the trade rate.
 
 ## Staged rule (all parameters fixed pre-registration, no tuning)
 
-- Universe: SPY, QQQ only — deepest liquidity, pre-2005 first prints, both `hindsight: false`.
+- Universe: SPY, QQQ only — the deepest-liquidity names in the snapshot. Open item (below): minute-bar
+  history for both back to 2005 must exist and be verified; nothing here assumes it is already checked.
 - Signal: at the open, `abs(open / prior_close − 1) ≥ k`, where k is the 75th percentile of the trailing
   252-day gap distribution (fixed rule; k is a statistic of history, not a fitted parameter).
-- Entry: first minute bar after the open, in the direction that closes the gap.
-- Exits: stop at twice the entry-bar range; target at 50% gap retrace; hard exit at the session close.
-  One position per symbol per day; no re-entry after a stop.
+- Entry: fills at the close of the first minute bar after the open, in the direction that closes the gap.
+- Exits: stop at twice the range of that first completed bar (the stop is only knowable after the bar
+  closes and becomes active from the second bar); target at 50% gap retrace; hard exit at the session
+  close. One position per symbol per day; no re-entry after a stop.
 - claimed_edge_bps: 40 (working number; pre-2022 published evidence that the overnight and intraday sessions
   carry distinct expected returns: Lou, Polk and Skouras, "A tug of war: Overnight versus intraday expected
-  returns", Journal of Financial Economics 2019 — working paper 2013, pre-2022 either way). The gate's dry
-  run under the minute-bar engine measures net expectancy after 5 bps/side before anything is spent.
+  returns", Journal of Financial Economics 2019 — working paper 2013, pre-2022 either way). That paper
+  establishes the overnight/intraday distinction, not the magnitude of this exact fade; the enforceable
+  test is the gate plus the pre-trial expectancy check under the minute-bar engine (net expectancy after
+  5 bps/side at or above the claim), the same addition SPEC-G-007 proposes.
 
 ## Goal config (goal_config-shaped, for when it un-parks)
 
@@ -61,15 +66,19 @@ trial_budget: 10
 
 ## Failure modes avoided
 
-- **G-002 (edge below costs):** 40 bps claim with the net-expectancy dry run under the actual bar engine.
+- **G-002 (edge below costs):** 40 bps claim with the pre-trial net-expectancy check under the actual bar
+  engine.
 - **G-003 (in-sample-only fit):** threshold, stop, target and exit are fixed pre-registration; one strategy
   registered once; no in-sample search.
 - **G-004 (exposure too thin / few effective bets):** at the declared trigger rate the null has a large
   number of effective answers despite low daily exposure — the dry run must confirm ≥80% power in both
-  windows and trades_expected ≥ 30 before a trial, or the spec stays parked.
+  windows and trades_expected ≥ 30 before a trial, or the spec stays parked. (Same caveat as SPEC-G-007:
+  the power model assumes independent trades and is uncalibrated against the matched-random verdict.)
 
 ## Un-park checklist
 
 1. Minute-bar engine card t_487b7138 builds, merges, `desk calibrate` passes on its engine hash.
-2. Dry-run power gate passes in both windows at α = 0.05/10.
-3. TJ un-parks and enables the goal; only then does trial 1 spend.
+2. Verify on the host: minute-bar history for SPY and QQQ covering the in-sample window exists in the
+   snapshot (first prints and survivorship for the minute-bar series are unverified today).
+3. Dry-run power gate passes in both windows at α = 0.05/10, and the pre-trial net-expectancy check passes.
+4. TJ un-parks and enables the goal; only then does trial 1 spend.

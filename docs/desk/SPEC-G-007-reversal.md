@@ -7,21 +7,26 @@ advancing proposal · NOT enabled — nothing runs until the draft power gate pa
 
 Rank liquid ETFs by the past week's return, always hold the five biggest losers (bottom-N cross-sectional
 rotation, weekly rebalance, equal sleeves, long-only): weekly-reversal breadth produces many decorrelated
-trades, near-full exposure, and a claim that survives costs.
+trades and a trade rate the null can work with.
 
 ## Why this shape (failure modes avoided)
 
 - **G-002 (edge below costs, thin claim):** claims 40 bps/trade net — the working number TJ accepted for
-  G-005 (SPEC-power section 1, "40 bps/trade net") — instead of 20. The dry-run gate measures net expectancy
-  after 5 bps/side before any trial; if the weekly turnover drag eats the 40 bps, the gate rejects and
-  nothing is spent. No parameter gets tuned to rescue it.
+  G-005 (SPEC-power section 1, "40 bps/trade net") — instead of 20. Net expectancy after 5 bps/side is the
+  risk; see the pre-trial expectancy check below, which this spec adds because the gate alone does not test
+  it. No parameter gets tuned to rescue a shortfall.
 - **G-003 (in-sample-only fit):** the rule has no tuned parameter. lookback 5 and rebalance_days 5 are fixed
-  pre-registration from the weekly-reversal literature (Jegadeesh 1990, Journal of Finance; Lehmann 1990,
-  Journal of Finance, both pre-2022), the strategy is registered once, and the first trial runs on it
-  unchanged. One trial budget at stake, not a search.
-- **G-004 (exposure too thin, few effective bets):** the book always holds five of ~24 symbols, so expected
-  exposure is near-full (vs 0.024636552440290758 for G-004) and weekly churn produces the trade rate the
-  null needs. This directly answers the card's exposure/time_to_answer requirement.
+  pre-registration at the weekly-reversal horizon of the published literature (Lehmann 1990, Journal of
+  Finance, weekly reversal premia; Jegadeesh 1990, Journal of Finance, shorter-horizon reversal). Those
+  papers establish the horizon and sign of the effect, not the ETF-specific magnitude — 40 bps stays the
+  desk working number, and the enforceable tests are the gate and the expectancy check. The strategy is
+  registered once and the first trial runs on it unchanged.
+- **G-004 (exposure too thin, few effective bets):** the failure mode here is declared honestly: the
+  rotation engine gives every universe symbol its own sleeve and leaves unselected sleeves idle
+  (desk/engine.py:35-51,99-131), so holding the bottom 5 of 24 means measured strategy exposure of about
+  5/24 of book-level days, with the remainder parked in SPY by `idle: benchmark` — roughly 8× G-004's
+  0.024636552440290758, but far from full. The fix this spec actually relies on is trade rate: weekly churn
+  of a 24-symbol universe produces the trades_expected the null needs. The gate's dry run measures both.
 
 ## Goal config (goal_config-shaped, mirrors goals/G-005-momentum.yaml)
 
@@ -45,8 +50,8 @@ trial_budget: 10
 
 ```yaml
 name: Weekly cross-sectional reversal, bottom 5 of 24
-universe:          # the 24-symbol set from strategies/G-005-momentum.yaml, all hindsight:false,
-  - SPY            # all with pre-2005 first prints (verified for G-005; copy, do not re-derive)
+universe:          # the 24-symbol set from strategies/G-005-momentum.yaml as symbol/reason/hindsight
+  - SPY            # objects (bare tickers here are shorthand); hindsight flags copied from G-005
   - QQQ
   # ... (full list identical to G-005's)
 rotation:
@@ -59,32 +64,41 @@ rotation:
 Engine note: `desk/engine.py` `rotation_picks` ranks by `(-returns[symbol], symbol)` — descending only. A
 `direction: bottom` field is the smallest change (rank by `(returns[symbol], symbol)` ascending); v1 ignores
 `floor` for bottom-N (stated explicitly so validation is unambiguous). Per SPEC-power section 1: the engine
-addition is its own card, `desk calibrate` re-runs and must pass before the goal's power check counts.
-The existing top-N direction is NOT touched; legacy strategies hash and replay unchanged.
+addition is its own card, `desk calibrate` re-runs and must pass on the new engine hash before the goal's
+power check counts. Consequences of any desk edit (desk/goals.py:82-87, 369-375): the engine hash changes,
+so runs made before the change can no longer replay — calibrate-on-new-hash is the path, not replay.
 
 ## Declared fields (persona-pipeline amendment 2)
 
-- expected exposure: near-full most days (always holds bottom-5 of 24; assumption — the dry run measures).
+- expected exposure: about 5/24 of book-level days invested (assumption from the sleeve arithmetic above;
+  the dry run measures).
 - expected trades/year: assumption, on the order of a couple hundred closed trades (weekly churn of the
-  bottom-5 set across 24 ETFs); the gate's formula at the 120 bps pressure fixture needs roughly a hundred
-  trades per window at a 40 bps claim, and this family's realized dispersion is likely larger — G-005's
-  measured sigma_bps 551.1136564971215 needed 2217.497307107937 trades. The dry run produces the real
-  numbers; this card does not compute them.
+  bottom-5 set across 24 ETFs). For scale, the gate's fixture formula at σ = 120 bps needs roughly a
+  hundred trades per window at a 40 bps claim; G-005's power_check record (scorecard output 2026-12-28)
+  measured sigma_bps 551.1136564971215 and 2217.497307107937 trades needed at the same claim — quoted on
+  TJ's card as 2,218 vs 167 expected. The dry run produces the real numbers; this card does not compute
+  them.
 - bar family: daily.
-- claimed_edge_bps: 40, justified from pre-2022 published weekly-reversal evidence (Jegadeesh 1990; Lehmann
-  1990). Published estimates are gross and at other horizons/instruments; 40 is the desk working number, and
-  the gate's dry-run net expectancy is the check that matters.
+- claimed_edge_bps: 40 (desk working number, G-005 precedent).
 
 ## Gate path before a trial is spent
 
 1. Engine card for `direction: bottom` merges; `desk calibrate` passes on the new engine hash.
 2. In-sample dry run of strategies/G-007-reversal.yaml feeds the draft power gate: ≥80% power in BOTH
    windows at α = 0.05/10, trades_expected ≥ 30 (SPEC-power section 1). Expected outcome: the turnover drag
-   and the dispersion both push against it — the gate decides, not this spec.
-3. TJ enables the goal; only then does trial 1 spend.
+   and the dispersion both push against it — the gate decides, not this spec. Caveat (SPEC-power section 1):
+   the power model assumes independent trades and is uncalibrated against the matched-random verdict;
+   overlapping weekly-reversal trades make the estimate optimistic — passing the gate is necessary, not
+   sufficient.
+3. **Pre-trial expectancy check (this spec's addition, needs TJ's approval):** the current gate tests trade
+   counts at the claimed edge (desk/evaluate.py:115-139) and does not test measured net expectancy against
+   the claim — a dry run can pass with net expectancy below 40 bps. Before enabling the goal, require the
+   dry run's measured net expectancy (after 5 bps/side) to be at or above the claim in-sample. If it isn't,
+   the spec dies here and nothing is spent.
+4. TJ enables the goal; only then does trial 1 spend.
 
 ## Open questions for TJ
 
-1. Confirm 40 bps/trade net as the working number for weekly reversal.
-2. Approve the `direction: bottom` engine addition as its own card (smallest change; calibrate after).
+1. Approve the `direction: bottom` engine addition as its own card (smallest change; calibrate after).
+2. Adopt the pre-trial expectancy check in step 3 as a desk rule for this goal (and possibly generally)?
 3. Approve the shape for G-007's goal draft, or redirect this persona's proposal into G-006's breadth doc.
