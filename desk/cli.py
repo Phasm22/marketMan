@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, data, evaluate, forward, goals, report
+from . import __version__, data, evaluate, forward, goals, report, strategy
 from .common import ROOT
 
 
@@ -13,7 +13,8 @@ def main(argv=None):
     parser.add_argument('--goals-dir', default=str(ROOT/'goals'))
     commands = parser.add_subparsers(dest='command')
     snapshot = commands.add_parser('snapshot').add_subparsers(dest='action', required=True)
-    snapshot.add_parser('take')
+    snapshot.add_parser('take').add_argument('--symbols', nargs='+', default=[], metavar='SYMBOL',
+                                             help='extra symbols to fetch alongside every goal\'s (adds, never removes)')
     snapshot.add_parser('show').add_argument('snapshot', nargs='?')
     goal = commands.add_parser('goal').add_subparsers(dest='action', required=True)
     goal.add_parser('run').add_argument('goal')
@@ -55,7 +56,8 @@ def main(argv=None):
             output = report.markdown(card) if args.command == 'status' or args.md else card
         elif args.command == 'snapshot':
             if args.action == 'take':
-                symbols = {'SPY'}
+                # Staging data for a goal that does not exist yet is not a run: no budget, no verdict.
+                symbols = {'SPY'} | {strategy.Symbol(symbol=s, reason='requested').symbol for s in args.symbols}
                 for goal in goals.load_all(args.goals_dir):
                     symbols.update(goals.selected(goal, goals.history(goal.id)).symbols)
                 output = {'snapshot': data.save(data.fetch(symbols))}

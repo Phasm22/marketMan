@@ -307,6 +307,26 @@ def test_missing_data_exit_3(monkeypatch, capsys, tmp_path):
     assert 'missing completed bar' in capsys.readouterr().err
 
 
+def test_snapshot_take_extra_symbols_only_add(goal, tmp_path, monkeypatch, capsys):
+    directory = tmp_path/'goals'
+    write_goal(directory, goal)
+    requested = []
+    def fake(symbols):
+        requested.append(set(symbols))
+        return synthetic(T=50, symbols=tuple(sorted(set(symbols))))
+    monkeypatch.setattr(data, 'fetch', fake)
+    assert cli.main(['--goals-dir', str(directory), 'snapshot', 'take']) == 0
+    assert cli.main(['--goals-dir', str(directory), 'snapshot', 'take', '--symbols', 'XLU', 'EWJ', 'AAA']) == 0
+    assert requested == [{'SPY', 'AAA'}, {'SPY', 'AAA', 'XLU', 'EWJ'}]
+    identity = json.loads(capsys.readouterr().out.splitlines()[-1])['snapshot']
+    assert {'XLU', 'EWJ', 'AAA', 'SPY'} <= set(data.load(identity)['symbols'])
+    assert not any(r['payload'].get('type') == 'run' for r in goals.ledger())
+    with pytest.raises(SystemExit):
+        cli.main(['snapshot', 'take', '--symbols'])
+    assert cli.main(['--goals-dir', str(directory), 'snapshot', 'take', '--symbols', 'bad symbol']) == 1
+    assert len(requested) == 2
+
+
 def test_last_ledger_line_is_checked():
     goals.record({'type': 'event', 'value': 1})
     path = state()/'ledger.jsonl'
