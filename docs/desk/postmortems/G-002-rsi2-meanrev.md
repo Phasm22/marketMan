@@ -2,7 +2,8 @@
 
 2026-12-28 · run records `R-9cd7b7a58ff9` (current in-sample) and `R-4fc0255e4e65` (first in-sample trial) ·
 every number is quoted from `desk status` / `desk scorecard --json` tool output of 2026-12-28 (excerpts in the
-card brief's Facts appendix); nothing is computed or rounded here.
+card brief's Facts appendix; full-precision values are quoted primary records pending an independent read of
+the same outputs — see the README's provenance note).
 
 ## What ran
 
@@ -63,9 +64,10 @@ frequent small wins, occasional larger losses, no timing edge after costs.
 
 ## Salvageable or dead
 
-- As specced (2 symbols, 20 bps claim): **dead for trials**. Time to answer 34.25864333332004 years against a
-  five-year holdout means no remaining trial can produce a confirmable answer; the goal is grandfathered
-  `UNDERPOWERED` with its budget kept (SPEC-power decision D1).
+- As specced (2 symbols, 20 bps claim): **dead for trials in practice**. The model-based time to answer
+  34.25864333332004 years against a five-year holdout means the remaining budget is not practically
+  resolvable against this holdout — an implication of the model, not a proof; the desk itself leaves the
+  budget available (SPEC-power section 1, decision D1), and the goal is grandfathered `UNDERPOWERED`.
 - The mean-reversion family's honest path is a new goal at a 40 bps claim with a cross-sectional universe and
   a passing power check — that is docs/desk/SPEC-G-007-reversal.md. The claim on G-002 itself is frozen after
   its first run (desk/goals.py:133-139); raising claimed_edge_bps to make a gate pass is forbidden.

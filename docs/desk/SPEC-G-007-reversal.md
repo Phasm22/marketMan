@@ -16,17 +16,22 @@ trades and a trade rate the null can work with.
   risk; see the pre-trial expectancy check below, which this spec adds because the gate alone does not test
   it. No parameter gets tuned to rescue a shortfall.
 - **G-003 (in-sample-only fit):** the rule has no tuned parameter. lookback 5 and rebalance_days 5 are fixed
-  pre-registration at the weekly-reversal horizon of the published literature (Lehmann 1990, Journal of
-  Finance, weekly reversal premia; Jegadeesh 1990, Journal of Finance, shorter-horizon reversal). Those
-  papers establish the horizon and sign of the effect, not the ETF-specific magnitude — 40 bps stays the
+  pre-registration at the weekly-reversal horizon of the published literature. Candidate citations,
+  recorded for the pre-2022 published-evidence check at gate time and not re-verified here: Lehmann (1990,
+  Journal of Finance, weekly reversal premia); Jegadeesh (1990, Journal of Finance, shorter-horizon
+  reversal). Whatever the citations establish, they do not pin an ETF-specific magnitude — 40 bps stays the
   desk working number, and the enforceable tests are the gate and the expectancy check. The strategy is
   registered once and the first trial runs on it unchanged.
 - **G-004 (exposure too thin, few effective bets):** the failure mode here is declared honestly: the
   rotation engine gives every universe symbol its own sleeve and leaves unselected sleeves idle
   (desk/engine.py:35-51,99-131), so holding the bottom 5 of 24 means measured strategy exposure of about
   5/24 of book-level days, with the remainder parked in SPY by `idle: benchmark` — roughly 8× G-004's
-  0.024636552440290758, but far from full. The fix this spec actually relies on is trade rate: weekly churn
-  of a 24-symbol universe produces the trades_expected the null needs. The gate's dry run measures both.
+  0.024636552440290758, but far from full. What this spec actually changes for the null is the trade rate:
+  weekly churn of a 24-symbol universe raises the closed-trade count the power model takes as input. The
+  gate's dry run computes closed-trade counts and dispersion (desk/goals.py:264-292); it does not measure
+  exposure or effective sample size, and the matched-random verdict stays the authority — the power
+  estimate is the uncalibrated screen (SPEC-power:37-43). Exposure stays a declared assumption below, not
+  a gate output.
 
 ## Goal config (goal_config-shaped, mirrors goals/G-005-momentum.yaml)
 
@@ -63,8 +68,9 @@ rotation:
 
 Engine note: `desk/engine.py` `rotation_picks` ranks by `(-returns[symbol], symbol)` — descending only. A
 `direction: bottom` field is the smallest change (rank by `(returns[symbol], symbol)` ascending); v1 ignores
-`floor` for bottom-N (stated explicitly so validation is unambiguous). Per SPEC-power section 1: the engine
-addition is its own card, `desk calibrate` re-runs and must pass on the new engine hash before the goal's
+`floor` for bottom-N (stated explicitly so validation is unambiguous), and the engine card expands the bare
+tickers above to G-005's symbol/reason/hindsight objects. Per SPEC-power section 1: the engine addition is
+its own card, `desk calibrate` re-runs and must pass on the new engine hash before the goal's
 power check counts. Consequences of any desk edit (desk/goals.py:82-87, 369-375): the engine hash changes,
 so runs made before the change can no longer replay — calibrate-on-new-hash is the path, not replay.
 
@@ -84,18 +90,22 @@ so runs made before the change can no longer replay — calibrate-on-new-hash is
 ## Gate path before a trial is spent
 
 1. Engine card for `direction: bottom` merges; `desk calibrate` passes on the new engine hash.
-2. In-sample dry run of strategies/G-007-reversal.yaml feeds the draft power gate: ≥80% power in BOTH
+2. Universe verification on the host before the dry run (SPEC-power:148-154 leaves it there): first prints
+   and survivorship for the 24 symbols, and confirmation that the symbols' common history covers the
+   declared windows — desk/data.py intersects symbol histories, so a shorter common window silently
+   shrinks the trial below what this config declares.
+3. In-sample dry run of strategies/G-007-reversal.yaml feeds the draft power gate: ≥80% power in BOTH
    windows at α = 0.05/10, trades_expected ≥ 30 (SPEC-power section 1). Expected outcome: the turnover drag
    and the dispersion both push against it — the gate decides, not this spec. Caveat (SPEC-power section 1):
    the power model assumes independent trades and is uncalibrated against the matched-random verdict;
    overlapping weekly-reversal trades make the estimate optimistic — passing the gate is necessary, not
    sufficient.
-3. **Pre-trial expectancy check (this spec's addition, needs TJ's approval):** the current gate tests trade
+4. **Pre-trial expectancy check (this spec's addition, needs TJ's approval):** the current gate tests trade
    counts at the claimed edge (desk/evaluate.py:115-139) and does not test measured net expectancy against
    the claim — a dry run can pass with net expectancy below 40 bps. Before enabling the goal, require the
    dry run's measured net expectancy (after 5 bps/side) to be at or above the claim in-sample. If it isn't,
    the spec dies here and nothing is spent.
-4. TJ enables the goal; only then does trial 1 spend.
+5. TJ enables the goal; only then does trial 1 spend.
 
 ## Open questions for TJ
 

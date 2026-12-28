@@ -12,29 +12,33 @@ minute-bar engine.
 
 ## Why minute bars, and why it parks
 
-The persona-pipeline amendments (card comment, 2026-12-27) require a declared bar family and state:
-"bar family (daily vs minute-bar — minute-bar engine t_487b7138 changes trade rates 10–25× and daily-bar
-assumptions understate)". A same-day entry and exit is not expressible in the current daily-bar engine
-(`desk/engine.py` schedules enter/exit at session boundaries). So this spec is written now, parked until
+The persona-pipeline amendments on card t_fe63b1d3 (2026-12-27, recorded in the card's comment thread and
+the brief's facts appendix) require a declared bar family and include the working note: "bar family (daily
+vs minute-bar — minute-bar engine t_487b7138 changes trade rates 10–25× and daily-bar assumptions
+understate)". A same-day entry and exit is not expressible in the current daily-bar engine
+(`desk/engine.py` schedules enter/exit at session boundaries; the proposed rule itself adds exit precision
+only, not entries). So this spec is written now, parked until
 that engine lands and calibrates; its power check happens under that engine after calibrate — never on
 daily bars, whose assumptions would understate the trade rate.
 
 ## Staged rule (all parameters fixed pre-registration, no tuning)
 
-- Universe: SPY, QQQ only — the deepest-liquidity names in the snapshot. Open item (below): minute-bar
-  history for both back to 2005 must exist and be verified; nothing here assumes it is already checked.
+- Universe: SPY and QQQ — the two symbols the desk's daily goals already trade. Open item (below):
+  minute-bar history for both back to 2005 must exist and be verified; nothing here assumes it is already
+  checked, and no liquidity ranking is claimed.
 - Signal: at the open, `abs(open / prior_close − 1) ≥ k`, where k is the 75th percentile of the trailing
   252-day gap distribution (fixed rule; k is a statistic of history, not a fitted parameter).
 - Entry: fills at the close of the first minute bar after the open, in the direction that closes the gap.
 - Exits: stop at twice the range of that first completed bar (the stop is only knowable after the bar
   closes and becomes active from the second bar); target at 50% gap retrace; hard exit at the session
   close. One position per symbol per day; no re-entry after a stop.
-- claimed_edge_bps: 40 (working number; pre-2022 published evidence that the overnight and intraday sessions
-  carry distinct expected returns: Lou, Polk and Skouras, "A tug of war: Overnight versus intraday expected
-  returns", Journal of Financial Economics 2019 — working paper 2013, pre-2022 either way). That paper
-  establishes the overnight/intraday distinction, not the magnitude of this exact fade; the enforceable
-  test is the gate plus the pre-trial expectancy check under the minute-bar engine (net expectancy after
-  5 bps/side at or above the claim), the same addition SPEC-G-007 proposes.
+- claimed_edge_bps: 40 (working number; candidate citation, recorded for the pre-2022 published-evidence
+  check at gate time and not re-verified here: Lou, Polk and Skouras, "A tug of war: Overnight versus
+  intraday expected returns", Journal of Financial Economics 2019 — working paper 2013 — for the
+  overnight/intraday distinction in expected returns). Whatever the citation establishes, it does not pin
+  the magnitude of this exact fade; the enforceable test is the gate plus the pre-trial expectancy check
+  under the minute-bar engine (net expectancy after 5 bps/side at or above the claim), the same addition
+  SPEC-G-007 proposes.
 
 ## Goal config (goal_config-shaped, for when it un-parks)
 
@@ -70,10 +74,12 @@ trial_budget: 10
   engine.
 - **G-003 (in-sample-only fit):** threshold, stop, target and exit are fixed pre-registration; one strategy
   registered once; no in-sample search.
-- **G-004 (exposure too thin / few effective bets):** at the declared trigger rate the null has a large
-  number of effective answers despite low daily exposure — the dry run must confirm ≥80% power in both
-  windows and trades_expected ≥ 30 before a trial, or the spec stays parked. (Same caveat as SPEC-G-007:
-  the power model assumes independent trades and is uncalibrated against the matched-random verdict.)
+- **G-004 (exposure too thin / few effective bets):** at the declared trigger rate the closed-trade count
+  the power model takes as input is plausible despite low daily exposure — the gate tests closed-trade
+  counts and dispersion (desk/goals.py:264-292), not exposure or effective sample size, and the
+  matched-random verdict stays the authority. The dry run must confirm ≥80% power in both windows and
+  trades_expected ≥ 30 before a trial, or the spec stays parked. (Same caveat as SPEC-G-007: the power
+  model assumes independent trades and is uncalibrated against the matched-random verdict.)
 
 ## Un-park checklist
 

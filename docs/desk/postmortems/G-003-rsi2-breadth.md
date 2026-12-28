@@ -2,7 +2,8 @@
 
 2026-12-28 · run records `R-aa37fa2e6c34` (in-sample) and `R-f05004b7ae05` (holdout) · every number is quoted
 from `desk status` / `desk scorecard --json` tool output of 2026-12-28 (excerpts in the card brief's Facts
-appendix); nothing is computed or rounded here.
+appendix; full-precision values are quoted primary records pending an independent read of the same outputs —
+see the README's provenance note).
 
 ## What ran
 
@@ -41,9 +42,11 @@ decides), cagr 0.08743898331606825 vs 0.10773936218786906 (failed, decides), dra
    in-sample trades against G-002's 280 and pushed the percentile over the bar. The holdout then showed what
    the extra trades were worth: expectancy fell from 17.40085228815566 bps in-sample to 14.523596550195496
    bps out-of-sample, and the percentile fell from 0.99675 to 0.86825 — classic in-sample-only fit.
-3. **The holdout could not have confirmed the claim even in principle.** Time to answer 12.163457593418814
-   years against a holdout of about five years (docs/desk/SPEC-power.md "Problem"); at a 20 bps claim the
-   fresh-data gate was never resolvable for this family.
+3. **The holdout could not practically confirm the claim.** On the model's own estimate — time to answer
+   12.163457593418814 years against a holdout of about five years (docs/desk/SPEC-power.md "Problem") — the
+   fresh-data gate was not practically resolvable at a 20 bps claim; an implication of the model, not a
+   proof. The goal's one decisive holdout look is spent, which is why the record stands rather than the
+   budget.
 4. **The desk worked as designed.** docs/desk/SPEC-power.md section 1 records this outcome in advance:
    "G-003: holdout already failed cleanly (R-f05004b7ae05). A recorded failure is the desk working as
    designed; the flag marks what the failure was always going to be."

@@ -1,8 +1,9 @@
 # G-004 post-mortem: auto-quant seat, nine ETFs
 
 2026-12-28 · run record `R-39f64e472d9f` (in-sample) · every number is quoted from `desk status` /
-`desk scorecard --json` tool output of 2026-12-28 (excerpts in the card brief's Facts appendix); the
-strategy and seat behavior below are cited to the checked-in files.
+`desk scorecard --json` tool output of 2026-12-28 (excerpts in the card brief's Facts appendix; full-precision
+values are quoted primary records pending an independent read of the same outputs — see the README's
+provenance note); the strategy and seat behavior below are cited to the checked-in files.
 
 ## What ran
 
@@ -32,12 +33,14 @@ exposure_matched_hold 0.320060975598774.
 
 ## Why the null missed
 
-1. **The seat optimized what it could see and came up short anyway.** quant/seat.py:57-85 builds the
-   proposal brief from previous in-sample results — gates and bars included, holdout numbers withheld. The
-   seat therefore saw the in-sample matched-random bar it needed to clear and still delivered 0.98825 vs
-   0.995 required. Passing sharpe 0.559718838222116 vs 0.5544369582382855 and cagr 0.1058032681305523 vs
-   0.10496907645523201 by margins that thin is what optimizing in-sample metrics looks like; the null it
-   also saw did not move.
+1. **The seat knew the bar but not any result.** The seed proposal (docs/desk/SPEC.md identifies trial 1 as
+   the committed seed) was written before the goal had any ledger record — quant/seat.py permits seeding
+   only before records exist, and supplies the matched-random threshold up front (quant/seat.py:76-84) with
+   no prior results attached. Trial 1 therefore missed the bar without any optimization feedback. Its next
+   proposals are different: quant/seat.py:57-85 builds their brief from previous in-sample results — gates
+   and bars included, holdout numbers withheld — so those proposals will optimize against in-sample metrics
+   they can see. Passing sharpe 0.559718838222116 vs 0.5544369582382855 and cagr 0.1058032681305523 vs
+   0.10496907645523201 by margins that thin is the metric profile the in-sample bars reward.
 2. **The evidence base is the thinnest of the three goals.** exposure 0.024636552440290758 and 255 trades
    mean the excess-return distribution is a handful of concentrated bets; time_to_answer
    1265.4802084232385 trades / 84.28657472846967 years against a five-year holdout (docs/desk/SPEC-power.md
