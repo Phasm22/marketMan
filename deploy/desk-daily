@@ -79,10 +79,10 @@ def show(row, key):
 def regime(run):
     """Trending vs sideways, from the run record (informational: it never decides)."""
     r = run.get('regime')
-    if not r or r['trending']['mean_bps'] is None or r['sideways']['mean_bps'] is None:
+    if not r:
         return []
-    side = lambda g: f"{g['trades']} trades, {g['mean_bps']:+.0f} bps a trade vs random"
-    rows = [['Trending markets', side(r['trending'])], ['Sideways markets', side(r['sideways'])]]
+    side = lambda g: f"{g['trades']} trades, {g['mean_bps']:+.0f} bps a trade vs random" if g['trades'] else 'no trades'
+    rows = [['Trending markets', side(r['trending'])], ['Sideways markets', side(r['sideways'])]] if r['trades'] else []
     if r['p_value'] is not None:
         p = 'p < 0.001' if r['p_value'] < .001 else f"p = {r['p_value']:.3f}"  # 2,000 shuffles cannot show less than ~0.0005
         rows.append(['Does trend strength matter?', f"rank correlation {r['rank_correlation']:+.2f}, {p} (never decides)"])
