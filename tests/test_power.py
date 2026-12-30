@@ -423,3 +423,21 @@ def test_scorecard_reads_the_recorded_check(goal, fresh, snapshot, tmp_path, pas
     assert informational['informational']
     card = report.scorecard(directory)['goals'][0]
     assert card['id'] == 'G-grand' and card['flags'] == ['UNDERPOWERED'] and card['power']['check'] == informational['id']
+
+
+def test_a_failure_is_not_rewritten_every_night_but_a_pass_is_rechecked(fresh, snapshot, tmp_path):
+    first = data.save(snapshot)
+    failed = goals.power_check(fresh, first)
+    assert failed['passed'] is False
+    later = deepcopy(snapshot)  # tonight's snapshot: one more session after the windows
+    for raw in later['symbols'].values():
+        day, *values = raw['bars'][-1]
+        raw['bars'].append(['2099-01-02', *values])
+    tonight = data.save(later)
+    assert tonight != first
+    size = len(goals.ledger())
+    assert goals.power_check(fresh, tonight)['id'] == failed['id'] and len(goals.ledger()) == size
+    passing = variant(fresh, tmp_path, 'good', days=1)
+    assert goals.power_check(passing, first)['passed'] is True
+    again = goals.power_check(passing, tonight)  # a pass on another snapshot does not stand in for this one
+    assert again['passed'] is True and again['snapshot_id'] == tonight and len(goals.ledger()) == size + 2
