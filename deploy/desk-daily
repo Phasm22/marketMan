@@ -84,7 +84,8 @@ def regime(run):
     side = lambda g: f"{g['trades']} trades, {g['mean_bps']:+.0f} bps a trade vs random"
     rows = [['Trending markets', side(r['trending'])], ['Sideways markets', side(r['sideways'])]]
     if r['p_value'] is not None:
-        rows.append(['Does trend strength matter?', f"rank correlation {r['rank_correlation']:+.2f}, p = {r['p_value']:.3f} (never decides)"])
+        p = 'p < 0.001' if r['p_value'] < .001 else f"p = {r['p_value']:.3f}"  # 2,000 shuffles cannot show less than ~0.0005
+        rows.append(['Does trend strength matter?', f"rank correlation {r['rank_correlation']:+.2f}, {p} (never decides)"])
     return rows
 
 
