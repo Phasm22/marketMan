@@ -76,6 +76,18 @@ def show(row, key):
     return str(value) if isinstance(value, int) else f'{value:.2f}'
 
 
+def regime(run):
+    """Trending vs sideways, from the run record (informational: it never decides)."""
+    r = run.get('regime')
+    if not r or r['trending']['mean_bps'] is None or r['sideways']['mean_bps'] is None:
+        return []
+    side = lambda g: f"{g['trades']} trades, {g['mean_bps']:+.0f} bps a trade vs random"
+    rows = [['Trending markets', side(r['trending'])], ['Sideways markets', side(r['sideways'])]]
+    if r['p_value'] is not None:
+        rows.append(['Does trend strength matter?', f"rank correlation {r['rank_correlation']:+.2f}, p = {r['p_value']:.3f} (never decides)"])
+    return rows
+
+
 def page(card):
     goals = card['goals']
     calibration = card['last_calibration'] or {}
@@ -115,7 +127,7 @@ def page(card):
                                {'name': 'SPY', 'values': [round(p['spy'], 3) for p in points]}], 'unit': '$'})
         blocks.append({'type': 'details', 'label': f"{goal['id']} evidence", 'blocks': [{'type': 'kv', 'items': [
             ['Trades', str(stats['trades'])], ['Win rate', pct(stats['win_rate'], 0) + ' (never decides)'], ['Time invested', pct(stats['exposure'], 0)]]
-            + [[WORDS[r['stage']].capitalize()+' run', f"`{r['id']}`"] for r in runs]}]})
+            + regime(run) + [[WORDS[r['stage']].capitalize()+' run', f"`{r['id']}`"] for r in runs]}]})
     blocks.append({'type': 'details', 'label': 'Controls and data', 'blocks': [{'type': 'kv', 'items': [
         ['No-edge strategies passing', f"{pct(calibration.get('no_edge_pass_rate'))} (2-8% is healthy)"],
         ['Planted 80 bps edge found', f"{pct(calibration.get('planted_pass_rate'), 0)} (80% or more)"],
