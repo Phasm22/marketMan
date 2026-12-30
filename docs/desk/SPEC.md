@@ -152,6 +152,11 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward ──▶ pa
   exit when the close is above SMA(5) or after 10 days.
 - **G-003 the same rule with breadth.** G-002's rule on nine ETFs, because two symbols can't answer in a useful time.
 - **G-004 auto-quant** (2026-12-27). The quant seat iterates on the nine ETFs with a budget of 10. See below.
+- **G-009 trend pullback** (TJ, 2026-12-29). Buy pullbacks to the 20-50 day zone inside an uptrend, 3 ATR trailing exit,
+  on 38 ETFs because nine cannot answer it. Claims 60 bps a trade: not derived from published evidence, it is the
+  smallest edge the holdout can resolve at this rule's trade rate, so the claim under test is "at least 60 bps".
+  Every run records the trending-vs-sideways regime measurement (`evaluate.regime`), which never decides; a
+  regime-filtered sibling only makes sense if that measurement shows a gap.
 - **G-010 news sibling** (phase 2). The better of the two plus a news filter. It has to beat its sibling.
 
 ## Surfaces

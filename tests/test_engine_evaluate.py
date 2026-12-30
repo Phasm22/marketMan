@@ -193,3 +193,35 @@ def test_future_dividend_reference_cannot_change_absolute_price_signals(spec):
     for text in ('sma > 90', 'close > sma', 'close > 90 and sma < 150'):
         rule = spec.model_copy(update={'entry': text})
         np.testing.assert_array_equal(strategy.signals(first, rule)[0][:201], strategy.signals(data.frame(prefix), rule)[0])
+
+
+def test_regime_measurement_is_informational_deterministic_and_aligned(snapshot):
+    panel = data.panel(snapshot, ['AAA', 'BBB'], '2000-12-01', snapshot['symbols']['AAA']['bars'][-1][0])
+    spec = strategy.Strategy.model_validate({'name': 'regime', 'universe': [{'symbol': s, 'reason': 'synthetic'} for s in ('AAA', 'BBB')],
+        'indicators': {'r5': {'fn': 'ret', 'args': [5]}}, 'entry': 'r5 < -0.01', 'exits': {'max_days': 3}})
+    trades = engine.run(panel, spec, 5, 'cash').trades
+    first, second = evaluate.regime(panel, trades, seed=7), evaluate.regime(panel, trades, seed=7)
+    assert canonical(first) == canonical(second) and first['decides'] is False
+    assert first['trades'] == first['trending']['trades'] + first['sideways']['trades'] > 30
+    assert 0 < first['p_value'] <= 1 and -1 <= first['rank_correlation'] <= 1
+    # The score is read at the signal close, the session before the fill: changing the fill day's prices cannot move it.
+    t = next(t for t in trades if t['exit_date'])
+    frame = panel.frames[t['symbol']]
+    i = frame.index.get_loc(t['entry_date'])
+    close, atr = frame.close, evaluate_atr(frame)
+    expected = (close.iloc[i-1] / close.iloc[i-1-63] - 1) / (atr.iloc[i-1] / close.iloc[i-1])
+    assert (expected >= 8) == (expected >= evaluate.REGIME['threshold'])
+    assert evaluate.regime(panel, [], seed=7)['p_value'] is None  # nothing to measure, no NaN in the payload
+
+
+def evaluate_atr(frame):
+    return strategy.indicator(frame, strategy.Indicator(fn='atr', args=[14]))
+
+
+def test_g009_files_are_honest_and_load():
+    import yaml
+    from desk import goals
+    goal = goals.Goal.model_validate(yaml.safe_load(open('goals/G-009-trend-pullback.yaml')))
+    spec = goals.selected(goal, [])
+    assert goal.claimed_edge_bps == 60 and goal.trial_budget == 10 and not goal.grandfathered
+    assert len(spec.symbols) == 38 and not any(s.hindsight for s in spec.universe)

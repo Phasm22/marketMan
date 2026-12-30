@@ -2,6 +2,7 @@
 from statistics import NormalDist
 
 import numpy as np
+import pandas as pd
 
 from . import engine
 
@@ -140,6 +141,51 @@ def power_gate(edge_bps, trial_budget, sd_bps, closed, in_sessions, holdout_sess
     return {'passed': passed, 'reason': None if passed else '; '.join(reasons), 'windows': windows}
 
 
+REGIME = {'lookback': 63, 'atr': 14, 'threshold': 8.}  # fixed before any goal used it (TJ's trending-vs-sideways question)
+
+
+def regime(panel, trades, seed, shuffles=2000):
+    """Informational, never decides: does a trade's result depend on how strongly its symbol was trending?
+
+    Score at the signal close (the session before the fill) = ret(63) / (atr(14) / close): the 3-month move in daily
+    ranges. A random walk's 3-month move is about sqrt(63) ~ 8 daily ranges, so >= 8 is "trending", below is "sideways".
+    Reports both groups' mean trade excess, the rank correlation of score with excess, and a two-sided permutation
+    p-value (scores shuffled across trades, seeded). Trades on the same days are not independent; the p-value is
+    descriptive, like win rate."""
+    from .strategy import Indicator, indicator
+    closed = [t for t in trades if t['exit_date'] is not None]
+    excess = trade_excess(panel, closed)
+    cache, scores = {}, []
+    for trade in closed:
+        symbol = trade['symbol']
+        if symbol not in cache:
+            df = panel.frames[symbol]
+            atr = indicator(df, Indicator(fn='atr', args=[REGIME['atr']]))
+            cache[symbol] = (df.close / df.close.shift(REGIME['lookback']) - 1) / (atr / df.close)
+        series = cache[symbol]
+        position = series.index.get_loc(trade['entry_date'])
+        scores.append(float(series.iloc[position - 1]) if position > 0 else float('nan'))
+    scores = np.asarray(scores)
+    keep = np.isfinite(scores)
+    scores, excess = scores[keep], excess[keep]
+    group = lambda mask: {'trades': int(mask.sum()), 'mean_bps': float(excess[mask].mean() * 1e4) if mask.any() else None}
+    trending, sideways = group(scores >= REGIME['threshold']), group(scores < REGIME['threshold'])
+    out = {**REGIME, 'trades': int(len(scores)), 'trending': trending, 'sideways': sideways,
+           'difference_bps': None, 'rank_correlation': None, 'p_value': None, 'shuffles': shuffles, 'decides': False}
+    if trending['mean_bps'] is not None and sideways['mean_bps'] is not None:
+        out['difference_bps'] = trending['mean_bps'] - sideways['mean_bps']
+    if len(scores) >= 30 and np.ptp(scores) > 0 and np.ptp(excess) > 0:
+        rank = lambda x: (pd.Series(x).rank().to_numpy() - (len(x) + 1) / 2)
+        a, b = rank(scores), rank(excess)
+        a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+        observed = float(a @ b)
+        rng = np.random.default_rng(seed)
+        shuffled = np.array([a[rng.permutation(len(a))] @ b for _ in range(shuffles)])
+        out['rank_correlation'] = observed
+        out['p_value'] = float((1 + np.sum(np.abs(shuffled) >= abs(observed))) / (shuffles + 1))
+    return out
+
+
 def row(name, value, required, passed, decides=True):
     return {'name': name, 'value': value, 'required': required, 'passed': bool(passed), 'decides': decides}
 
@@ -193,7 +239,7 @@ def assess(panel, strategy, goal, stage, seed, reference=None, sibling=None):
     indices = np.unique(np.linspace(0, len(panel.dates)-1, min(200, len(panel.dates)), dtype=int))
     spy = engine.benchmark(panel)
     return {'metrics': stats, 'benchmark': baseline, 'cash_metrics': metrics(cash.equity, rf, cash.trades, cash.held), 'exposure_matched_hold': matched_hold,
-            'null': matched, 'gates': gates, 'bars': bars, 'time_to_answer': answer,
+            'null': matched, 'gates': gates, 'bars': bars, 'time_to_answer': answer, 'regime': regime(panel, cash.trades, seed),
             'excess_mean': float(excess.mean()) if len(excess) else None, 'excess_sd': sd,
             'trades': result.trades, 'sessions': len(panel.dates),
             'equity': [{'date': panel.dates[i], 'strategy': float(result.equity.iloc[i]), 'spy': float(spy.iloc[i])} for i in indices]}

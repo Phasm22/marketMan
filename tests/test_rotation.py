@@ -134,6 +134,8 @@ def test_a_pre_change_run_payload_is_reproduced_byte_for_byte(monkeypatch):
     assert spec.id == saved['strategy_id'] and goals.config(goal) == saved['goal_config']
     monkeypatch.setattr(goals, 'engine_hash', lambda: saved['engine_hash'])
     payload = goals.finish(goals.compute(goal, spec, identity, saved['stage'], saved['forward_start'], saved['reference'], saved['sibling_reference']), goal, [])
+    # `regime` (2026-12-30) is a new informational key that never decides; every byte the old engine wrote is unchanged.
+    assert payload.pop('regime')['decides'] is False
     assert canonical(payload) == saved_bytes
 
 
@@ -269,7 +271,7 @@ def test_g005_and_the_staged_breadth_goal():
     assert [str(d) for d in goal.windows.in_sample] == ['2005-01-03', '2021-12-31']
     assert [str(d) for d in goal.windows.holdout] == ['2022-01-03', '2026-12-24']
     # G-006 is staged outside goals/, so nothing loads or runs it.
-    assert {g.id for g in goals.load_all()} == {'G-002', 'G-003', 'G-004', 'G-005'}
+    assert {g.id for g in goals.load_all()} == {'G-002', 'G-003', 'G-004', 'G-005', 'G-009'}
     staged = goals.Goal.model_validate(yaml.safe_load((ROOT/'goals/staged/G-006-breadth.yaml').read_text()))
     wide = strategy.load(ROOT/staged.strategy)
     assert staged.id == 'G-006' and not staged.grandfathered

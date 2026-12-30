@@ -76,6 +76,11 @@ def markdown(card):
                 for row in run['gates']+run['bars']:
                     lines.append(f"| {row['name']} | {row['value']} | {row['required']} | {row['passed']} | {row['decides']} |")
                 lines.extend(['', f"Time to answer: {run['time_to_answer']['trades']} trades / {run['time_to_answer']['years']} years."])
+                r = run.get('regime')
+                if r:  # informational, never decides; runs before 2026-12-30 have none
+                    lines.append(f"Regime (informational): trending {r['trending']['trades']} trades at {r['trending']['mean_bps']} bps, "
+                                 f"sideways {r['sideways']['trades']} at {r['sideways']['mean_bps']} bps; rank correlation {r['rank_correlation']}, "
+                                 f"p {r['p_value']} ({r['shuffles']} shuffles).")
     lines += ['', f"Desk holdout looks: {card['holdout_looks']}; expected lucky passes: {card['expected_lucky_passes']:.4f}",
               f"Verdicts valid: {card['verdicts_valid']}; last calibration: {card['last_calibration']}",
               f"Snapshot: {card['last_snapshot']}; engine: {card['engine_hash']}"]
