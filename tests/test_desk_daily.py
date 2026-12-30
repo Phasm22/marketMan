@@ -88,3 +88,15 @@ def test_calibration_and_desk_errors_share_one_push(runner, monkeypatch):
     calls, pushes = fake(runner, monkeypatch, [card(None), card(None)], calibration=(1, {'passed': False}), daily=daily)
     assert runner.main() == 1
     assert len(pushes) == 1 and 'G-1: broke' in pushes[0][1] and 'controls:' in pushes[0][1]
+
+
+def test_regime_rows_survive_a_filter_that_leaves_one_side_empty(runner):
+    side = lambda n, bps: {'trades': n, 'mean_bps': bps}
+    both = {'trades': 3, 'trending': side(1, 50.), 'sideways': side(2, -20.), 'p_value': .0004, 'rank_correlation': .11}
+    only = {'trades': 3, 'trending': side(3, 44.), 'sideways': side(0, None), 'p_value': .016, 'rank_correlation': .086}
+    none = {'trades': 0, 'trending': side(0, None), 'sideways': side(0, None), 'p_value': None, 'rank_correlation': None}
+    assert [v for _, v in runner.regime({'regime': both})] == [
+        '1 trades, +50 bps a trade vs random', '2 trades, -20 bps a trade vs random', 'rank correlation +0.11, p < 0.001 (never decides)']
+    assert [v for _, v in runner.regime({'regime': only})] == [
+        '3 trades, +44 bps a trade vs random', 'no trades', 'rank correlation +0.09, p = 0.016 (never decides)']
+    assert runner.regime({'regime': none}) == runner.regime({}) == []
