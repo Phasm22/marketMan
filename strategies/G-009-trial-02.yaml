@@ -1,0 +1,63 @@
+# G-009 trial 2 (2026-12-30). Why: trial 1 (R-954565a36787 on the scratch dry run; the live record lands 2026-12-30)
+# missed at the 14th percentile, but its informational regime measurement split cleanly: trending trades +52 bps vs
+# random (536), sideways -27 bps (1,954), rank correlation 0.106. TJ's hypothesis is that the setup depends on trend.
+# Known cost of this test: ~157 trending trades are expected in the holdout, so even a real ~50 bps edge has low power
+# there (about 17%). It uses one trial of ten and, only if it clears 99.5% in-sample, one holdout look of three.
+# G-009, TJ's idea (2026-12-29): the trend pullback, the common baseline setup, buying a dip inside an established
+# uptrend with an ATR-based exit. 38 ETFs because nine cannot answer it: the 2026-12-30 power-only dry run (trade counts
+# and spread on 2005-2021, no returns read) gave 35 trades/yr on nine ETFs against 147/yr here. Every first print is on or
+# before 2005-01-03 in the 2026-12-30 scratch snapshot (XHB and XME start in 2006 and are left out). Survivorship: funds
+# listed today; ETFs closed before 2026 are absent, size of that bias unknown.
+name: Trend pullback in trending markets only, 38 ETFs
+universe:
+  - {symbol: SPY, reason: Broad US market, hindsight: false}
+  - {symbol: QQQ, reason: US large-cap growth, hindsight: false}
+  - {symbol: IWM, reason: US small cap, hindsight: false}
+  - {symbol: XLE, reason: SPDR energy sector, hindsight: false}
+  - {symbol: XLF, reason: SPDR financial sector, hindsight: false}
+  - {symbol: XLK, reason: SPDR technology sector, hindsight: false}
+  - {symbol: XLV, reason: SPDR health care sector, hindsight: false}
+  - {symbol: XLI, reason: SPDR industrial sector, hindsight: false}
+  - {symbol: XLY, reason: SPDR consumer discretionary sector, hindsight: false}
+  - {symbol: XLP, reason: SPDR consumer staples sector, hindsight: false}
+  - {symbol: XLB, reason: SPDR materials sector, hindsight: false}
+  - {symbol: XLU, reason: SPDR utilities sector, hindsight: false}
+  - {symbol: TLT, reason: Long Treasuries, hindsight: false}
+  - {symbol: IEF, reason: Intermediate Treasuries, hindsight: false}
+  - {symbol: SHY, reason: Short Treasuries, hindsight: false}
+  - {symbol: TIP, reason: Inflation-protected Treasuries, hindsight: false}
+  - {symbol: LQD, reason: Investment-grade corporate bonds, hindsight: false}
+  - {symbol: GLD, reason: Gold, hindsight: false}
+  - {symbol: EFA, reason: Developed markets outside North America, hindsight: false}
+  - {symbol: EEM, reason: Emerging markets, hindsight: false}
+  - {symbol: EPP, reason: Asia Pacific ex-Japan, hindsight: false}
+  - {symbol: EWJ, reason: Japan, hindsight: false}
+  - {symbol: EWZ, reason: Brazil, hindsight: false}
+  - {symbol: EWG, reason: Germany, hindsight: false}
+  - {symbol: EWU, reason: United Kingdom, hindsight: false}
+  - {symbol: EWA, reason: Australia, hindsight: false}
+  - {symbol: EWM, reason: Malaysia, hindsight: false}
+  - {symbol: EWS, reason: Singapore, hindsight: false}
+  - {symbol: EWT, reason: Taiwan, hindsight: false}
+  - {symbol: EWW, reason: Mexico, hindsight: false}
+  - {symbol: EWH, reason: Hong Kong, hindsight: false}
+  - {symbol: EWP, reason: Spain, hindsight: false}
+  - {symbol: EWI, reason: Italy, hindsight: false}
+  - {symbol: EWL, reason: Switzerland, hindsight: false}
+  - {symbol: EWQ, reason: France, hindsight: false}
+  - {symbol: VNQ, reason: US REITs, hindsight: false}
+  - {symbol: IYR, reason: US real estate, hindsight: false}
+  - {symbol: ICF, reason: US large-cap REITs, hindsight: false}
+indicators:
+  sma50: {fn: sma, args: [50]}
+  sma200: {fn: sma, args: [200]}
+  ema20: {fn: ema, args: [20]}
+  r63: {fn: ret, args: [63]}
+  atr14: {fn: atr, args: [14]}
+# Uptrend: close above the 200-day and the 50-day above the 200-day. Pullback: close back between the 20-day and the 50-day.
+# Trial 2 adds the regime filter, at exactly the regime measurement's fixed definition (evaluate.REGIME: lookback 63,
+# ATR 14, threshold 8): enter only when the 3-month move is at least 8 daily ranges.
+entry: close > sma200 and sma50 > sma200 and close < ema20 and close > sma50 and r63 / atr14 * close >= 8
+exits:
+  atr_trail: 3      # risk is set by volatility, not a fixed percent
+  max_days: 20
