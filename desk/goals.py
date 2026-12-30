@@ -285,6 +285,14 @@ def _power_check(goal, spec, snapshot_id):
     existing = next((r for r in history(goal.id) if r['type'] == 'power_check' and r['id'] == check_id), None)
     if existing:  # same inputs, same answer: one record per attempt
         return existing
+    # A failure stands across nightly snapshots: the dry run reads only the fixed in-sample window and the holdout's
+    # session count, so a new day of bars cannot change it. Reuse it instead of writing the same failure every night.
+    # A pass is never reused across snapshots: a run still needs a check on its own snapshot.
+    same = {k: v for k, v in key.items() if k != 'snapshot_id'}
+    failed = next((r for r in reversed(history(goal.id)) if r['type'] == 'power_check' and not r['passed']
+                   and {k: r.get(k) for k in same} == same), None)
+    if failed:
+        return failed
     # A nonpositive edge is rejected before any computation, the dry run included.
     inputs = dry_run(goal, spec, snapshot_id) if goal.claimed_edge_bps > 0 else dict.fromkeys(('closed', 'in_sessions', 'holdout_sessions', 'sd_bps'))
     gate = evaluate.power_gate(goal.claimed_edge_bps, goal.trial_budget, inputs['sd_bps'], inputs['closed'], inputs['in_sessions'], inputs['holdout_sessions'])
