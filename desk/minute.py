@@ -105,6 +105,12 @@ def save(manifest):
     """Seal a manifest (every shard it names must exist and verify) and point `latest_minute` at it."""
     if manifest.get('freq') != 'minute' or manifest.get('source') != SOURCE:
         raise ValueError('not a minute manifest')
+    calendar = manifest.get('calendar')
+    if not calendar or calendar != sorted(set(calendar)) or any(not isinstance(d, str) or len(d) != 10 for d in calendar):
+        raise ValueError('a minute manifest needs its trading calendar: unique ascending YYYY-MM-DD days')
+    outside = [(s, d) for s, e in manifest['symbols'].items() for d in e['days'] if d not in set(calendar)]
+    if outside:
+        raise ValueError(f'{outside[0][0]} has a shard for {outside[0][1]}, which is not a trading day of the calendar')
     verify(manifest)
     identity = digest(manifest)
     path = _manifest_path(identity)
@@ -152,8 +158,14 @@ def latest():
 
 
 def sessions(manifest, symbols):
-    """Days every listed symbol has bars on."""
-    return set.intersection(*[set(manifest['symbols'][s]['days']) for s in symbols])
+    """Trading days of the calendar from the latest first print to the earliest last print among the symbols. A day
+    inside that span on which a symbol printed nothing stays a session (the grid flags all its slots); it is not
+    dropped, so holds, cash accrual and session counts follow the exchange calendar."""
+    spans = [manifest['symbols'][s]['days'] for s in symbols]
+    if not spans or not all(spans):
+        return set()
+    first, last = max(min(d) for d in spans), min(max(d) for d in spans)
+    return {d for d in manifest['calendar'] if first <= d <= last}
 
 
 def last_date(manifest, symbols=None):
@@ -164,7 +176,7 @@ def last_date(manifest, symbols=None):
 def cut(manifest, symbols, last):
     """The manifest as of the close of `last`: later days and dividends removed. Splits are kept whole, as the daily
     snapshot bakes every known split into its prices, so the dividend amounts (in split-adjusted dollars) still match."""
-    return {'freq': 'minute', 'source': manifest['source'],
+    return {'freq': 'minute', 'source': manifest['source'], 'calendar': [d for d in manifest['calendar'] if d <= last],
             'irx': {k: [x for x in manifest['irx'][k] if x[0] <= last] for k in ('bars', 'dividends', 'splits')},
             'symbols': {s: {'days': {d: i for d, i in manifest['symbols'][s]['days'].items() if d <= last},
                             'dividends': [x for x in manifest['symbols'][s]['dividends'] if x[0] <= last],
@@ -180,6 +192,8 @@ def grid(manifest, symbol, days, index):
     values = np.full((5, n), np.nan)
     printed = np.zeros(n, dtype=bool)
     for k, day in enumerate(days):
+        if day not in entry['days']:
+            continue  # a trading day without one IEX print: every slot flagged, the last close carried
         rows = read_shard(entry['days'][day])
         if rows[0][0][:10] != day:
             raise ValueError(f'{symbol} {day}: shard holds {rows[0][0][:10]}')
@@ -210,20 +224,32 @@ def stamps(days):
 
 def panel(manifest, symbols, start, end):
     from .data import DataMissing, Panel, adjust, frame
+    names = sorted(set(symbols) | {'SPY'})
     try:
-        days = sorted(d for d in sessions(manifest, set(symbols) | {'SPY'}) if d <= str(end)[:10])
-        index, frames = stamps(days), {}
-        for s in sorted(set(symbols) | {'SPY'}):
-            df, printed = grid(manifest, s, days, index)
-            df = adjust(df, manifest['symbols'][s]['dividends'])
-            df['tradable'] = printed.astype(float)
-            frames[s] = df
+        days = sorted(d for d in sessions(manifest, names) if d <= str(end)[:10])
+        index, grids = stamps(days), {}
+        for s in names:
+            grids[s] = grid(manifest, s, days, index)
         irx = frame(manifest['irx'])['close']
     except KeyError as exc:
         raise DataMissing(f'snapshot lacks symbol {exc}') from exc
+    if not days or not all(printed.any() for _, printed in grids.values()):
+        raise DataMissing(f'no complete data in {start}..{end}')
+    # History starts at the first session in which every symbol already has a real print behind every slot: earlier
+    # slots could only be filled backwards from a later price, which a signal must never see.
+    first = max(int(np.argmax(printed)) for _, printed in grids.values())
+    skip = -(-first // SESSION)
+    days, index = days[skip:], index[skip*SESSION:]
     if not days:
         raise DataMissing(f'no complete data in {start}..{end}')
-    index = frames['SPY'].index
+    frames = {}
+    spy_printed = grids['SPY'][1][skip*SESSION:]
+    for s in names:
+        df, printed = grids[s][0].iloc[skip*SESSION:].copy(), grids[s][1][skip*SESSION:]
+        df = adjust(df, manifest['symbols'][s]['dividends'])
+        # A fill needs a print in the fund and in SPY that minute: a benchmark-parked sleeve trades both legs.
+        df['tradable'] = (printed & spy_printed).astype(float)
+        frames[s] = df
     day_index = pd.Index(days, dtype=object)
     daily = irx.reindex(day_index.union(irx.index)).sort_index().ffill().bfill().reindex(day_index) / 100 / 252 / SESSION
     rf = pd.Series(np.repeat(daily.to_numpy(), SESSION), index=index)
@@ -265,19 +291,31 @@ def working():
 
 
 def _intraday(symbol, first, last, session, token):
+    # The key goes in a header, never the URL, so no exception text or log line can carry it.
     response = session.get(f'https://api.tiingo.com/iex/{symbol}/prices',
                            params={'startDate': first, 'endDate': last, 'resampleFreq': '1min',
-                                   'columns': 'open,high,low,close,volume', 'token': token},
-                           headers={'User-Agent': 'marketMan-desk/0.1'}, timeout=60)
+                                   'columns': 'open,high,low,close,volume'},
+                           headers={'User-Agent': 'marketMan-desk/0.1', 'Authorization': f'Token {token}'}, timeout=60)
     response.raise_for_status()
     return response.json()
+
+
+def _complete(day_rows, batch, day):
+    """Whether a response's last returned day can be trusted whole: it ran to 15:59, or the request asked for that one
+    day only (one session is at most 390 rows, far below any page cap)."""
+    return slot(day_rows[-1][0]) == SESSION - 1 or batch == [day]
 
 
 def backfill(symbols, start, end, session=None, clock=time, pace=PACE_SECONDS, chunk=CHUNK_DAYS, max_requests=None):
     """Fetch IEX minute bars for `symbols` over the daily snapshot's trading days in [start, end], paced and resumable:
     progress is saved after every request, so an interrupted run (or a refusal) leaves valid state and the next run
-    continues where it stopped. When nothing is pending, seals a manifest (corporate actions from Tiingo daily, ^IRX
-    from the daily snapshot) and returns its id. Returns snapshot None while anything is pending (max_requests reached)."""
+    continues where it stopped. Requests are `pace` seconds apart across runs (the last request time is saved too).
+
+    A response is trusted only up to what it proves complete: days before its last returned day, and that day itself
+    only if it ran to 15:59 or was asked for alone; the rest is asked again. A response that proves nothing is retried
+    one day at a time. When nothing is pending, corporate actions are fetched (checkpointed per symbol) and a manifest of
+    exactly the requested symbols is sealed; its id is returned. Returns snapshot None while anything is pending
+    (max_requests reached). Raises DataMissing on a refusal, an empty calendar, or a requested symbol with no prints."""
     import requests
     from . import data
     token = os.environ.get('TIINGO_API_KEY')
@@ -286,28 +324,41 @@ def backfill(symbols, start, end, session=None, clock=time, pace=PACE_SECONDS, c
     session = session or requests.Session()
     daily = data.load(data.latest())
     calendar = [b[0] for b in daily['symbols']['SPY']['bars'] if str(start) <= b[0] <= str(end)]
+    if not calendar:
+        raise data.DataMissing(f'the daily snapshot has no trading days in {start}..{end}')
+    symbols = sorted(set(symbols))
     progress = working()
     requests_made = 0
 
-    def request(*args):
+    def request(fn, *args):
         nonlocal requests_made
         if max_requests is not None and requests_made >= max_requests:
             return None
-        if requests_made:
-            clock.sleep(pace)
+        last = progress.get('last_request')
+        if last is not None:
+            wait = pace - (clock.time() - last)
+            if wait > 0:
+                clock.sleep(wait)
         requests_made += 1
         try:
-            return args[0](*args[1:])
+            return fn(*args)
         except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
-            raise data.DataMissing(f'tiingo refused after {requests_made} request(s): {type(exc).__name__}: {exc}; progress saved, run again to continue') from exc
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            detail = f'HTTP {status}' if status else type(exc).__name__ if isinstance(exc, requests.RequestException) else f'{type(exc).__name__}: {exc}'
+            raise data.DataMissing(f'tiingo refused after {requests_made} request(s): {detail.replace(token, "<redacted>")}; '
+                                   'progress saved, run again to continue') from None
+        finally:
+            progress['last_request'] = clock.time()
+            atomic(_working_path(), canonical(progress))
 
-    for symbol in sorted(set(symbols)):
+    for symbol in symbols:
         entry = progress['symbols'].setdefault(symbol, {'days': {}, 'empty': []})
+        narrow = False
         while True:
             pending = [d for d in calendar if d not in entry['days'] and d not in entry['empty']]
             if not pending:
                 break
-            batch = pending[:chunk]
+            batch = pending[:1 if narrow else chunk]
             rows = request(_intraday, symbol, batch[0], batch[-1], session, token)
             if rows is None:
                 break
@@ -315,31 +366,33 @@ def backfill(symbols, start, end, session=None, clock=time, pace=PACE_SECONDS, c
             last = max(by_day, default=None)
             moved = False
             for day in batch:
-                if last is None or day < last or (day == last and last == batch[-1]):
+                if last is None or day < last or (day == last and _complete(by_day[day], batch, day)):
                     if day in by_day:
                         entry['days'][day] = save_shard(by_day[day])
                     else:
                         entry['empty'].append(day)
+                    entry.pop('actions', None)  # new days: corporate actions are fetched again at seal
                     moved = True
-                # A day after the last returned one is asked again; the last day itself may be cut short.
             entry['empty'] = sorted(set(entry['empty']))
             atomic(_working_path(), canonical(progress))
-            if not moved:
-                raise data.DataMissing(f'{symbol}: a response for {batch[0]}..{batch[-1]} stopped inside its first day; cannot page')
-    pending = {s: sum(d not in e['days'] and d not in e['empty'] for d in calendar) for s, e in sorted(progress['symbols'].items()) if s in set(symbols)}
+            narrow = not moved  # nothing proven complete: ask the next pending day alone
+    pending = {s: sum(d not in progress['symbols'][s]['days'] and d not in progress['symbols'][s]['empty'] for d in calendar) for s in symbols}
     output = {'requests': requests_made, 'pending': pending, 'snapshot': None}
     if any(pending.values()):
         return output
-    manifest = {'freq': 'minute', 'source': SOURCE, 'irx': daily['symbols']['^IRX'], 'symbols': {}}
-    for symbol in sorted(set(symbols)):  # the manifest holds exactly the symbols asked for, every day fetched for them
+    missing = [s for s in symbols if not any(d in progress['symbols'][s]['days'] for d in calendar)]
+    if missing:
+        raise data.DataMissing(f'no IEX prints for {", ".join(missing)} in {start}..{end}; nothing sealed')
+    manifest = {'freq': 'minute', 'source': SOURCE, 'calendar': calendar, 'irx': daily['symbols']['^IRX'], 'symbols': {}}
+    for symbol in symbols:  # the manifest holds exactly the symbols asked for, over exactly the window asked for
         entry = progress['symbols'][symbol]
-        if not entry['days']:
-            continue
-        actions = request(data.tiingo, symbol, session, clock, token)
-        if actions is None:
-            output['pending'][symbol] = 0
-            return output  # out of requests before sealing; the next run seals
-        manifest['symbols'][symbol] = {'days': dict(sorted(entry['days'].items())), 'dividends': actions['dividends'], 'splits': actions['splits']}
+        if 'actions' not in entry:
+            actions = request(data.tiingo, symbol, session, clock, token)
+            if actions is None:
+                return output  # out of requests before sealing; fetched actions are kept and the next run seals
+            entry['actions'] = {'dividends': actions['dividends'], 'splits': actions['splits']}
+            atomic(_working_path(), canonical(progress))
+        manifest['symbols'][symbol] = {'days': {d: entry['days'][d] for d in calendar if d in entry['days']}, **entry['actions']}
     output.update(requests=requests_made, snapshot=save(manifest))
     return output
 

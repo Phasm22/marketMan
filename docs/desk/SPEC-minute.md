@@ -37,8 +37,11 @@ latest_minute                         pointer to the newest sealed manifest (nex
   unique, ascending), `open/high/low/close` float64, `volume` int64. Only minutes that printed are stored.
 - Shard identity = `digest(rows)`, `rows = [[ts, o, h, l, c, v], ...]`: the canonical-JSON sha256 daily snapshots use.
   **File bytes never enter a hash**, so identity does not depend on the pyarrow version. A shard is written once.
-- Manifest: `{'freq': 'minute', 'source': 'tiingo-iex-1min', 'irx': <daily ^IRX entry>, 'symbols': {sym: {'days':
-  {date: shard_digest}, 'dividends': [[date, amount]], 'splits': [[date, ratio]]}}}`. Identity = `digest(manifest)`.
+- Manifest: `{'freq': 'minute', 'source': 'tiingo-iex-1min', 'calendar': [date, ...], 'irx': <daily ^IRX entry>,
+  'symbols': {sym: {'days': {date: shard_digest}, 'dividends': [[date, amount]], 'splits': [[date, ratio]]}}}`.
+  Identity = `digest(manifest)`. `calendar` is the window's trading days (unique, ascending); `save` refuses a manifest
+  without it or a shard day outside it. A trading day on which a symbol printed nothing is in `calendar` and absent
+  from that symbol's `days`.
   `freq` absent means daily, so every existing snapshot and identity is untouched; `data.load` dispatches on layout.
 - Size: about 13 KB a shard (measured on synthetic 390-minute days). 24 symbols × ~2,350 sessions (Aug 2017 to now) is
   about 56k shards and ~750 MB. Panels decode shards into float64 numpy directly; nothing materializes the store.
@@ -48,25 +51,37 @@ latest_minute                         pointer to the newest sealed manifest (nex
 - `desk minute backfill --symbols SPY QQQ ... --start 2017-08-01 --end 2026-12-31 [--pace 90] [--chunk-days 5]
   [--max-requests N]`. Reads `TIINGO_API_KEY` from the environment (host-side `~/.config/desk/tiingo.env`); no key is in
   the repo or the tests, which use fake sessions.
-- The calendar is the latest daily snapshot's SPY trading days in the window. Each request asks for `--chunk-days`
-  consecutive pending days of one symbol. A response that stops early is not trusted past its last returned day: days
-  before it are stored (or marked empty if the response skipped them), the last returned day is re-asked unless it is
-  the batch's final day, and the rest stay pending. A response that stops inside its first day is a refusal.
+- **The key travels in the `Authorization: Token` header**, never the URL, and a refusal's message is `HTTP <status>`
+  or the exception type with the key redacted, raised without its cause, so no traceback or log line can carry it.
+- The calendar is the latest daily snapshot's SPY trading days in the window (an empty calendar refuses). Each request
+  asks for `--chunk-days` consecutive pending days of one symbol. A response that stops early is not trusted past its
+  last returned day: days before it are stored (or marked empty if the response skipped them), and the last returned
+  day is kept only when it is proven whole: its last print is 15:59, or it was the only day asked for. Otherwise it is
+  re-asked, and a request that stored nothing new is followed by a one-day request for that day, so a real early
+  close (a 13:00 half-day) is accepted from a request for it alone and a truncated day never is.
 - **Pacing:** `PACE_SECONDS = 90` between requests: 40 an hour and at most 960 a day, under the free tier's ~50/hour
-  and ~1,000/day. The 24-symbol, ~9.4-year backfill is ~11,300 requests at 5 days each: about 12 days of wall clock.
+  and ~1,000/day. The last request's time is saved with the progress, so the spacing holds across runs too: a timer
+  that reruns the backfill every few minutes cannot burst. The 24-symbol, ~9.4-year backfill is ~11,300 requests at 5 days each: about 12 days of wall clock.
 - **Resumable:** progress is written atomically after every request, so an interrupt, a 429 or any refusal leaves valid
   state and the next run continues. A refusal exits 3 (`DataMissing`) with progress saved.
-- **Seal:** when nothing is pending for the requested symbols, one daily-endpoint request per symbol fetches corporate
-  actions and the manifest is sealed and pointed to by `latest_minute`. The manifest holds exactly the symbols asked for.
-  Exit codes: 0 sealed; 4 paused by `--max-requests` with work pending (prints the pending count); 3 refused or no key.
+- **Seal:** when nothing is pending for the requested symbols, a requested symbol with no prints at all in the window
+  refuses (`no IEX prints for X ...; nothing sealed`, exit 3). Otherwise one daily-endpoint request per symbol fetches
+  corporate actions, each checkpointed in the progress (a pause or refusal mid-seal keeps the ones fetched; new days
+  for a symbol discard its checkpoint), and the manifest is sealed and pointed to by `latest_minute`. The manifest holds
+  exactly the symbols asked for. Exit codes: 0 sealed; 4 paused by `--max-requests` with work pending (prints the
+  pending symbol-days, or "corporate actions"); 3 refused, no key, or a symbol without prints.
 - `desk minute show [id]` and `desk minute verify [id]` (re-decode every shard and check its digest; non-zero on any
   mismatch).
 
 ## Panels: the fixed grid
 
-- Every session is **390 slots**, 09:30-15:59, whatever printed. A slot with no IEX print (a thin minute, or 13:00-15:59
-  on a half-day) carries the last close forward with open = high = low = close and volume 0, and is **flagged
-  untradable** (`tradable` column 0). Slots before a symbol's first print take that print's open.
+- Every session of the calendar is **390 slots**, 09:30-15:59, whatever printed. A slot with no IEX print (a thin
+  minute, 13:00-15:59 on a half-day, or a whole trading day without prints) carries the last close forward with open =
+  high = low = close and volume 0, and is **flagged untradable** (`tradable` column 0).
+- **A fill needs a print in the fund and in SPY that minute.** `tradable` is the fund's print and SPY's print together,
+  for every fund in the panel, so no fill, exit or benchmark parking ever prices against a forward-filled SPY.
+- **History starts when every symbol has printed.** The panel drops whole leading sessions until the session that holds
+  the last symbol's first print, so nothing before a symbol's first print is ever filled backward from a later price.
 - **Half-days** keep 390 slots: the afternoon is flagged and flat. That keeps every session the same length, which is
   what lets the null shift by whole sessions (below). A shifted trade that sits over flagged slots earns their flat move.
   Tested (`test_the_grid_is_390_slots_and_flags_minutes_without_a_print`).
@@ -118,8 +133,9 @@ carry the same names and thresholds as a daily run's (`test_gate_constants_are_u
   absent means daily). `desk status` and the scorecard count daily calibrations only.
 - `run_goal` refuses a minute goal unless a passing minute calibration exists on the engine hash ("minute controls
   have not passed on this engine; run `desk calibrate --minute`"). The daily message is unchanged.
-- On a synthetic 300-session, 3-fund panel (fat tails, a market factor, thin minutes, a half-day): cash no-edge 6.5%,
-  synchronized 4.0%, planted 100%; peers 4.0%, 7.25%, 100%. About 45 s; in CI.
+- On a synthetic 300-session, 3-fund panel (fat tails, a market factor, thin minutes, a half-day): cash no-edge 5.75%,
+  synchronized 4.5%, planted 100%; peers 4.25%, 7.5%, 100%. About 41 s; in CI. The seed is fixed, so CI is
+  deterministic; peers' synchronized rate sits near the 8% bound, which the live calibration must re-check.
 - The live minute calibration runs after the real backfill (out of scope here).
 
 ## Goals
@@ -149,8 +165,8 @@ carry the same names and thresholds as a daily run's (`test_gate_constants_are_u
    split-adjusted intraday prices, the panel-time split adjustment double-adjusts and must be removed.
 2. **390 bars and the bar label:** confirm Tiingo labels a minute by its start (09:30 is the first bar, 15:59 the last).
    A 16:00 bar would fall outside the grid and be dropped by `normalize`.
-3. **Truncation inside a batch's final day** is accepted as complete; check bars per day after the backfill, and re-ask
-   days with suspiciously short sessions.
+3. **Bars per day:** the paging rule never accepts a truncated day, but a day IEX served thin is stored as served;
+   check the bars-per-day distribution after the backfill.
 4. **Request caps:** confirm a 5-day, 1,950-row response is not truncated by Tiingo; if it is, lower `--chunk-days`.
 5. **Timing:** measure a 10-year / 24-symbol panel build, a minute run and `desk calibrate --minute` on the real data
    (CI asserts correctness only). The minute calibration's cost is dominated by `simulate`'s pandas indexing.

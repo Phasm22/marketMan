@@ -33,6 +33,7 @@ def _rows(sessions, symbols, seed, vol, thin, half_days):
         opens = np.exp(close - r.ravel()).reshape(sessions, M)
         close = np.exp(close).reshape(sessions, M)
         printed = rng.random((sessions, M)) >= thin
+        printed[:, [0, M-1]] = True  # every session opens and closes printed unless a test says otherwise
         for k in half_days:
             printed[k, 210:] = False  # 13:00 close
         per_day = {}
@@ -47,19 +48,23 @@ def _rows(sessions, symbols, seed, vol, thin, half_days):
     return days, out
 
 
-def build(sessions=160, symbols=(*FUNDS, 'SPY'), seed=11, vol=.0005, thin=.08, half_days=(5,), splits=None, dividends=None):
+def build(sessions=160, symbols=(*FUNDS, 'SPY'), seed=11, vol=.0005, thin=.08, half_days=(5,), splits=None, dividends=None,
+          late=None, blank=None):
     """Save shards and a sealed manifest in this test's state; returns (identity, days). `splits` {symbol: [[ex, ratio]]}
-    stores raw prints (prices times the later splits, volume divided), as IEX reports them before a split."""
+    stores raw prints (prices times the later splits, volume divided), as IEX reports them before a split. `late`
+    {symbol: slot} drops the first day's prints before that slot; `blank` {symbol: [day index]} drops whole days."""
     days, rows = _rows(sessions, tuple(symbols), seed, vol, thin, tuple(half_days))
-    manifest = {'freq': 'minute', 'source': minute.SOURCE,
+    manifest = {'freq': 'minute', 'source': minute.SOURCE, 'calendar': list(days),
                 'irx': {'bars': [[d, 3., 3., 3., 3., 0] for d in days], 'dividends': [], 'splits': []}, 'symbols': {}}
     for symbol in symbols:
         actions = (splits or {}).get(symbol, [])
         entry = {'days': {}, 'dividends': (dividends or {}).get(symbol, []), 'splits': actions}
-        for day in days:
+        for k, day in enumerate(days):
             factor = float(np.prod([ratio for ex, ratio in actions if day < ex]))
             raw = [[r[0], *[round(v*factor, 4) for v in r[1:5]], int(round(r[5]/factor))] for r in rows[symbol][day]] if factor != 1 else rows[symbol][day]
-            if raw:
+            if k == 0 and symbol in (late or {}):
+                raw = [r for r in raw if minute.slot(r[0]) >= late[symbol]]
+            if raw and k not in (blank or {}).get(symbol, ()):
                 entry['days'][day] = minute.save_shard(raw)
         manifest['symbols'][symbol] = entry
     return minute.save(manifest), list(days)
@@ -142,15 +147,17 @@ def test_the_grid_is_390_slots_and_flags_minutes_without_a_print():
     df = panel.frames['AAA']
     assert df.index[0] == f'{days[0]}T09:30' and len(df) == 12*M  # history before the window stays for indicators
     printed = {r[0]: r for day in days for r in minute.read_shard(manifest['symbols']['AAA']['days'][day])}
-    flagged = df[df.tradable == 0]
-    assert 0 < len(flagged) and set(flagged.index).isdisjoint(printed)
+    spy = {r[0] for day in days for r in minute.read_shard(manifest['symbols']['SPY']['days'][day])}
+    assert set(df.index[df.tradable == 1]) == set(printed) & spy  # a fill needs a print in the fund and in SPY
+    flagged = df[~df.index.isin(list(printed))]
+    assert 0 < len(flagged) and (flagged.tradable == 0).all()
     assert (flagged.volume == 0).all() and (flagged.open == flagged.close).all() and (flagged.high == flagged.low).all()
     for stamp in list(printed)[:500:37]:
-        assert df.loc[stamp, ['open', 'high', 'low', 'close']].tolist() == printed[stamp][1:5] and df.loc[stamp, 'tradable'] == 1
+        assert df.loc[stamp, ['open', 'high', 'low', 'close']].tolist() == printed[stamp][1:5] and df.loc[stamp, 'tradable'] == (stamp in spy)
     # A flagged slot carries the last close forward, across a session boundary too.
     for stamp in flagged.index[:200:7]:
         position = df.index.get_loc(stamp)
-        last = df.iloc[:position][df.tradable.iloc[:position] == 1]
+        last = df.iloc[:position][df.index[:position].isin(list(printed))]
         if len(last):
             assert df.loc[stamp, 'close'] == last.close.iloc[-1]
     # Half-day: 13:00 onward is on the grid, unprinted, flat at the 12:59 close.
@@ -181,6 +188,51 @@ def test_dividends_adjust_as_of_on_the_minute_grid():
     assert (before.close < before.raw_close).all() and (on.close == on.raw_close).all()
     factor = 1 - .5 / before.raw_close.iloc[-1]
     np.testing.assert_allclose(before.close / before.raw_close, factor)
+
+
+def test_history_starts_after_every_symbol_has_printed():
+    """Slots before a symbol's first print could only be filled from a later price; those sessions are dropped."""
+    identity, days = build(sessions=6, symbols=('AAA', 'SPY'), late={'AAA': 5})
+    panel = data.panel(data.load(identity), ['AAA'], days[0], days[-1])
+    df = panel.frames['AAA']
+    assert df.index[0] == f'{days[1]}T09:30' and panel.dates[0] == f'{days[1]}T09:30' and panel.sessions == 5
+    assert panel.spy.index[0] == df.index[0] and len(panel.rf) == len(df)
+    # A first print at 09:30 needs no cut.
+    identity, days = build(sessions=6, symbols=('AAA', 'SPY'), seed=12)
+    assert data.panel(data.load(identity), ['AAA'], days[0], days[-1]).sessions == 6
+
+
+def test_a_trading_day_without_prints_stays_a_flagged_session():
+    identity, days = build(sessions=8, symbols=('AAA', 'SPY'), blank={'AAA': [3]})
+    manifest = data.load(identity)
+    assert days[3] not in manifest['symbols']['AAA']['days'] and days[3] in manifest['calendar']
+    assert data.sessions(manifest, ['AAA', 'SPY']) == set(days)
+    panel = data.panel(manifest, ['AAA'], days[0], days[-1])
+    assert panel.sessions == 8
+    blank = panel.frames['AAA'].loc[f'{days[3]}T09:30':f'{days[3]}T15:59']
+    assert len(blank) == M and (blank.tradable == 0).all() and blank.close.nunique() == 1
+    assert blank.close.iloc[0] == panel.frames['AAA'].loc[f'{days[2]}T15:59', 'close']
+    # A shard for a day the calendar does not have is refused at seal.
+    bad = {**manifest, 'calendar': [d for d in manifest['calendar'] if d != days[4]]}
+    with pytest.raises(ValueError, match='not a trading day'):
+        minute.save(bad)
+    with pytest.raises(ValueError, match='trading calendar'):
+        minute.save({k: v for k, v in manifest.items() if k != 'calendar'})
+
+
+def test_a_fill_needs_a_print_in_the_fund_and_in_spy():
+    identity, days = build(sessions=6, symbols=('AAA', 'SPY'), thin=.3)
+    manifest = data.load(identity)
+    panel = data.panel(manifest, ['AAA'], days[0], days[-1])
+    printed = lambda s: panel.frames.get(s, panel.spy).index.isin(
+        [r[0] for d in days for r in minute.read_shard(manifest['symbols'][s]['days'][d])])
+    aaa, spy = printed('AAA'), printed('SPY')
+    assert (aaa & ~spy).any()  # AAA printed where SPY did not: not tradable
+    assert np.array_equal(panel.frames['AAA'].tradable.to_numpy() == 1, aaa & spy)
+    assert np.array_equal(panel.spy.tradable.to_numpy() == 1, spy)
+    for idle in ('cash', 'benchmark'):
+        for t in engine.run(panel, minute_spec(17), 5, idle).trades:
+            assert t['entry_date'] in set(panel.spy.index[spy]) and (t['exit_date'] is None or t['exit_date'] in set(panel.spy.index[spy]))
 
 
 # ---- engine --------------------------------------------------------------------------------------------------------
@@ -406,76 +458,91 @@ def test_the_daily_timer_skips_minute_goals(tmp_path):
 
 class FakeTiingo:
     """IEX minute and daily endpoints over the synthetic rows. `truncate` cuts the first response for a symbol inside
-    its third day; `empty` days return nothing; `refuse` raises 429 on that request number."""
+    its third day; `clip` cuts the final day of those request numbers at noon; `empty` days return nothing; `refuse`
+    answers 429 on those request numbers. The key must arrive in a header for IEX, never in the URL."""
 
-    def __init__(self, days, rows, truncate=(), empty=(), refuse=()):
-        self.days, self.rows, self.truncate, self.empty, self.refuse = days, rows, set(truncate), set(empty), set(refuse)
+    def __init__(self, days, rows, truncate=(), empty=(), refuse=(), clip=()):
+        self.days, self.rows, self.truncate, self.empty, self.refuse, self.clip = days, rows, set(truncate), set(empty), set(refuse), set(clip)
         self.calls = []
 
     def get(self, url, params, headers, timeout):
         self.calls.append((url, dict(params)))
-        assert params['token'] == 'fake-token' and headers['User-Agent'].startswith('marketMan')
+        assert headers['User-Agent'].startswith('marketMan')
         response = requests.Response()
+        response.url = url + '?' + '&'.join(f'{k}={v}' for k, v in params.items())
         if len(self.calls) in self.refuse:
             response.status_code = 429
             return response
-        symbol = url.split('/')[4] if '/iex/' in url else url.split('/')[5]
         if '/iex/' in url:
-            body = []
+            assert headers['Authorization'] == 'Token fake-token' and 'token' not in params
+            symbol, body = url.split('/')[4], []
             for day in self.days:
                 if params['startDate'] <= day <= params['endDate'] and day not in self.empty:
                     for r in self.rows[symbol][day]:
                         h, m = int(r[0][11:13]), int(r[0][14:16])
                         stamp = pd.Timestamp(f'{day} {h:02d}:{m:02d}', tz='America/New_York').tz_convert('UTC')
                         body.append({'date': stamp.strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'open': r[1], 'high': r[2], 'low': r[3], 'close': r[4], 'volume': r[5]})
-            body.append({'date': f"{params['endDate']}T21:05:00.000Z", 'open': None, 'high': None, 'low': None, 'close': None})  # after hours, no print
             if symbol in self.truncate:
                 self.truncate.discard(symbol)
                 third = [i for i, b in enumerate(body) if b['date'][:10] == sorted({b['date'][:10] for b in body})[min(2, len(body)-1)]]
                 body = body[:third[len(third)//2]] if third else body
+            if len(self.calls) in self.clip and body:
+                final = body[-1]['date'][:10]
+                body = [b for b in body if b['date'][:10] != final or b['date'][11:13] < '17']  # 17:00 UTC is noon in New York
+            body.append({'date': f"{params['endDate']}T21:05:00.000Z", 'open': None, 'high': None, 'low': None, 'close': None})  # after hours, no print
         else:
+            assert params['token'] == 'fake-token'
             body = [{'date': f'{d}T00:00:00.000Z', 'open': 1., 'high': 1., 'low': 1., 'close': 1., 'volume': 1,
-                     'divCash': .25 if d == self.days[3] else 0., 'splitFactor': 2. if d == self.days[6] else 1.} for d in self.days]
+                     'divCash': .25 if self.days[3:4] and d == self.days[3] else 0.,
+                     'splitFactor': 2. if self.days[6:7] and d == self.days[6] else 1.} for d in self.days]
         response.status_code = 200
         response._content = json.dumps(body).encode()
         return response
 
 
 class Clock:
-    def __init__(self):
-        self.slept = []
+    def __init__(self, now=2e9):
+        self.slept, self.now = [], now
 
     def sleep(self, seconds):
         self.slept.append(seconds)
 
     def time(self):
-        return 2e9
+        return self.now
+
+
+def _daily_calendar(days):
+    daily = synthetic(T=len(days))
+    daily['symbols'] = {s: {**v, 'bars': [[d, *b[1:]] for d, b in zip(days, v['bars'])]} for s, v in daily['symbols'].items()}
+    data.save(daily)
+    return daily
 
 
 def test_backfill_is_paced_resumable_and_seals_a_manifest(monkeypatch):
     days, rows = _rows(12, ('AAA', 'SPY'), 11, .0005, .08, (5,))
-    daily = synthetic(T=12)
-    daily['symbols'] = {s: {**v, 'bars': [[d, *b[1:]] for d, b in zip(days, v['bars'])]} for s, v in daily['symbols'].items()}
-    data.save(daily)
+    daily = _daily_calendar(days)
     with pytest.raises(data.DataMissing, match='TIINGO_API_KEY'):
         minute.backfill(['AAA'], days[0], days[-1], session=FakeTiingo(days, rows), clock=Clock())
     monkeypatch.setenv('TIINGO_API_KEY', 'fake-token')
     fake, clock = FakeTiingo(days, rows, truncate={'AAA'}, empty={days[7]}, refuse={2}), Clock()
-    with pytest.raises(data.DataMissing, match='refused after 2 request.*progress saved'):
+    with pytest.raises(data.DataMissing, match='refused after 2 request.*HTTP 429.*progress saved') as refused:
         minute.backfill(['AAA', 'SPY'], days[0], days[-1], session=fake, clock=clock, pace=90, chunk=5)
+    assert 'fake-token' not in str(refused.value) and refused.value.__cause__ is None
     assert clock.slept == [90]
     saved = minute.working()['symbols']['AAA']
     assert sorted(saved['days']) == list(days[:2])  # the response stopped inside day 3: days 1-2 kept, day 3 asked again
     assert fake.calls[1][1]['startDate'] == days[2]
+    # Pacing holds across runs: the saved last request time makes the next run's first request wait too.
     paused = minute.backfill(['AAA', 'SPY'], days[0], days[-1], session=fake, clock=clock, pace=90, chunk=5, max_requests=1)
     assert paused['snapshot'] is None and paused['requests'] == 1 and paused['pending'] == {'AAA': 5, 'SPY': 12}
-    assert clock.slept == [90]  # a run's first request does not wait
+    assert clock.slept == [90, 90]
+    clock.now += 60  # 60 s already passed: only the remaining 30 are slept
     done = minute.backfill(['AAA', 'SPY'], days[0], days[-1], session=fake, clock=clock, pace=90, chunk=5)
-    assert done['requests'] == 1 + 3 + 2 and clock.slept == [90]*6  # AAA's last chunk, SPY's three, two corporate actions
+    assert done['requests'] == 1 + 3 + 2 and clock.slept == [90, 90, 30] + [90]*5  # AAA's last chunk, SPY's three, two corporate actions
     identity = done['snapshot']
     assert identity and not any(done['pending'].values()) and minute.latest() == identity
     manifest = minute.load(identity)
-    assert set(manifest['symbols']) == {'AAA', 'SPY'} and minute.verify(manifest)
+    assert set(manifest['symbols']) == {'AAA', 'SPY'} and minute.verify(manifest) and manifest['calendar'] == list(days)
     assert days[7] not in manifest['symbols']['AAA']['days'] and days[7] in minute.working()['symbols']['AAA']['empty']
     assert sorted(manifest['symbols']['AAA']['days']) == [d for d in days if d != days[7]]
     for day in manifest['symbols']['AAA']['days']:
@@ -484,11 +551,52 @@ def test_backfill_is_paced_resumable_and_seals_a_manifest(monkeypatch):
     assert manifest['irx'] == daily['symbols']['^IRX']
     iex = [c for c in fake.calls if '/iex/' in c[0]]
     assert all(c[1]['resampleFreq'] == '1min' and c[1]['columns'] == 'open,high,low,close,volume' for c in iex)
-    # Nothing left to fetch: a rerun asks only for corporate actions and seals the same manifest.
+    # Nothing left to fetch and the corporate actions are checkpointed: a rerun makes no request and seals the same id.
     before = len(fake.calls)
     again = minute.backfill(['AAA', 'SPY'], days[0], days[-1], session=fake, clock=clock)
-    assert again['snapshot'] == identity and all('/iex/' not in c[0] for c in fake.calls[before:])
+    assert again['snapshot'] == identity and again['requests'] == 0 and len(fake.calls) == before
     assert 'fake-token' not in json.dumps(manifest) and 'fake-token' not in (state()/'minute'/'working.json').read_text()
+
+
+def test_backfill_trusts_a_final_day_only_when_it_is_proven_whole(monkeypatch):
+    monkeypatch.setenv('TIINGO_API_KEY', 'fake-token')
+    days, rows = _rows(6, ('AAA', 'SPY'), 11, .0005, .08, (5,))
+    _daily_calendar(days)
+    fake = FakeTiingo(days, rows, clip={1})
+    done = minute.backfill(['AAA'], days[0], days[4], session=fake, clock=Clock(), chunk=5)
+    assert fake.calls[1][1]['startDate'] == days[4]  # day 5 stopped at noon: asked again, not sealed short
+    assert minute.read_shard(minute.load(done['snapshot'])['symbols']['AAA']['days'][days[4]]) == rows['AAA'][days[4]]
+    # A last day that ends early for real (the 13:00 half-day) is proven by asking for it alone.
+    fake = FakeTiingo(days, rows)
+    (state()/'minute'/'working.json').unlink()
+    done = minute.backfill(['AAA'], days[1], days[5], session=fake, clock=Clock(), chunk=5)
+    asked = [(c[1]['startDate'], c[1]['endDate']) for c in fake.calls if '/iex/' in c[0]]
+    assert asked == [(days[1], days[5]), (days[5], days[5])]
+    assert minute.read_shard(minute.load(done['snapshot'])['symbols']['AAA']['days'][days[5]]) == rows['AAA'][days[5]]
+
+
+def test_backfill_refuses_a_requested_symbol_without_prints_and_resumes_sealing(monkeypatch, capsys):
+    monkeypatch.setenv('TIINGO_API_KEY', 'fake-token')
+    days, rows = _rows(4, ('AAA', 'SPY'), 11, .0005, .08, ())
+    _daily_calendar(days)
+    nothing = {**rows, 'BBB': {d: [] for d in days}}
+    with pytest.raises(data.DataMissing, match='no IEX prints for BBB'):
+        minute.backfill(['BBB', 'SPY'], days[0], days[-1], session=FakeTiingo(days, nothing), clock=Clock())
+    assert not (state()/'latest_minute').exists()
+    with pytest.raises(data.DataMissing, match='no trading days'):
+        minute.backfill(['SPY'], '1999-01-01', '1999-02-01', session=FakeTiingo(days, rows), clock=Clock())
+    # Corporate actions are checkpointed: one request per run still finishes sealing.
+    fake, outputs = FakeTiingo(days, rows), []
+    for _ in range(5):
+        outputs.append(minute.backfill(['AAA', 'SPY'], days[0], days[-1], session=fake, clock=Clock(), max_requests=1))
+        if outputs[-1]['snapshot']:
+            break
+    # SPY's days were kept from the refused run above: AAA's days, then AAA's actions, then SPY's actions and the seal.
+    assert [o['snapshot'] is None for o in outputs] == [True, True, False]
+    assert [('/iex/' in c[0], c[0].split('/')[-2]) for c in fake.calls] == [(True, 'AAA'), (False, 'AAA'), (False, 'SPY')]
+    monkeypatch.setattr(minute, 'backfill', lambda *a, **k: {'requests': 1, 'pending': {'AAA': 0, 'SPY': 0}, 'snapshot': None})
+    assert cli.main(['minute', 'backfill', '--symbols', 'AAA', '--start', days[0], '--end', days[-1]]) == 4
+    assert 'corporate actions pending' in capsys.readouterr().err
 
 
 def test_minute_cli(monkeypatch, capsys):

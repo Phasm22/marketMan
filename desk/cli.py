@@ -104,7 +104,8 @@ def main(argv=None):
                 output = minute.backfill(symbols, args.start, args.end, **options)
                 print(json.dumps(output, sort_keys=True, allow_nan=False))
                 if output['snapshot'] is None:
-                    print(f"desk: backfill paused with {sum(output['pending'].values())} symbol-days pending; rerun to resume", file=sys.stderr)
+                    left = sum(output['pending'].values())
+                    print(f"desk: backfill paused with {f'{left} symbol-days' if left else 'corporate actions'} pending; rerun to resume", file=sys.stderr)
                     return 4
                 return 0
             identity = args.snapshot or minute.latest()
