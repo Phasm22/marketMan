@@ -32,20 +32,43 @@ def rotation_picks(panel, strategy):
     return picks
 
 
+def tradable_from(panel, symbol):
+    """Per window position, the first position at or after it the symbol can fill on (T when none). Daily bars are all
+    tradable; a minute slot without an IEX print is not (minute.grid), so a fill waits for the next printed slot."""
+    df = panel.frames[symbol]
+    T = len(panel.dates)
+    if 'tradable' not in df:
+        return None
+    ok = df['tradable'].to_numpy()[df.index.get_indexer(panel.dates)] > 0
+    out = np.full(T + 1, T)
+    for t in range(T - 1, -1, -1):
+        out[t] = t if ok[t] else out[t + 1]
+    return out
+
+
 def rotation_schedule(panel, strategy):
     """Fill each decision at the next open; a symbol still picked at the next rebalance keeps its trade."""
     T, picks = len(panel.dates), rotation_picks(panel, strategy)
     schedules = {s: [] for s in panel.frames}
+    nexts = {s: tradable_from(panel, s) for s in panel.frames}
     opened = {}
     for t, chosen in picks.items():
         fill = t + 1
         if fill >= T:
             break
         for symbol in panel.frames:
+            at = fill if nexts[symbol] is None else int(nexts[symbol][fill])
+            if at >= T:
+                continue
             if symbol in opened and symbol not in chosen:
-                schedules[symbol].append((opened.pop(symbol), fill))
+                entered = opened.pop(symbol)
+                if at > entered:  # else dropped before any slot printed: the entry never filled
+                    schedules[symbol].append((entered, at))
             elif symbol not in opened and symbol in chosen:
-                opened[symbol] = fill
+                if schedules[symbol] and schedules[symbol][-1][1] >= at:
+                    opened[symbol] = schedules[symbol].pop()[0]  # its exit had not filled yet: the trade simply continues
+                else:
+                    opened[symbol] = at
     for symbol, a in opened.items():
         schedules[symbol].append((a, None))
     return schedules
@@ -60,19 +83,27 @@ def schedule(panel, strategy):
         entry, exit_signal = signals(df, strategy)
         locations = df.index.get_indexer(panel.dates)
         atr = indicator(df, Indicator(fn='atr', args=[14])).to_numpy()
-        trades, active, pending, peak = [], None, False, 0.
+        opens, closes = df.open.to_numpy(), df.close.to_numpy()
+        # Minute slots without a print are never filled on: a decided entry or exit waits for the next printed slot.
+        tradable = df['tradable'].to_numpy() > 0 if 'tradable' in df else None
+        trades, active, pending, peak, wanted = [], None, False, 0., False
         for t, i in enumerate(locations):
+            ok = tradable is None or tradable[i]
             if active is not None and pending:
+                if not ok:
+                    continue
                 trades.append((active, t))
                 active, pending = None, False
                 continue  # The exit's close may signal tomorrow's entry.
             if active is None:
-                if i == 0 or not entry[i - 1]:
+                wanted = wanted or (i != 0 and bool(entry[i - 1]))
+                if not wanted or not ok:
                     continue
+                wanted = False
                 active = t
-                peak = df.open.iloc[i]
-            close = df.close.iloc[i]
-            price = df.open.iloc[locations[active]]
+                peak = opens[i]
+            close = closes[i]
+            price = opens[locations[active]]
             peak = max(peak, close)
             exits = strategy.exits
             pending = bool(exit_signal[i]

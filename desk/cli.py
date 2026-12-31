@@ -26,7 +26,19 @@ def main(argv=None):
     retire.add_argument('goal')
     retire.add_argument('--reason', required=True)
     commands.add_parser('daily').add_argument('--jobs', type=int, choices=[1, 2], default=1)
-    commands.add_parser('calibrate').add_argument('--snapshot')
+    calibrate = commands.add_parser('calibrate')
+    calibrate.add_argument('--snapshot')
+    calibrate.add_argument('--minute', action='store_true', help='the minute controls, on the latest minute manifest')
+    minute = commands.add_parser('minute').add_subparsers(dest='action', required=True)
+    backfill = minute.add_parser('backfill', help='paced, resumable Tiingo IEX 1-minute backfill; seals a manifest when done')
+    backfill.add_argument('--symbols', nargs='+', required=True, metavar='SYMBOL')
+    backfill.add_argument('--start', required=True)
+    backfill.add_argument('--end', required=True)
+    backfill.add_argument('--pace', type=float, default=None, help='seconds between requests (default: minute.PACE_SECONDS)')
+    backfill.add_argument('--chunk-days', type=int, default=None)
+    backfill.add_argument('--max-requests', type=int, default=None, help='stop after this many requests; rerun to resume')
+    minute.add_parser('show').add_argument('snapshot', nargs='?')
+    minute.add_parser('verify').add_argument('snapshot', nargs='?')
     commands.add_parser('status')
     scorecard = commands.add_parser('scorecard').add_mutually_exclusive_group()
     scorecard.add_argument('--json', action='store_true')
@@ -50,7 +62,7 @@ def main(argv=None):
             output = forward.daily(args.goals_dir, args.jobs)
             print(json.dumps(output, sort_keys=True, allow_nan=False))
             for skip in output['skipped']:
-                print(f"desk: {skip['goal']}: skipped (stays draft): {skip['message']}", file=sys.stderr)
+                print(f"desk: {skip['goal']}: skipped ({skip.get('label', 'stays draft')}): {skip['message']}", file=sys.stderr)
             for error in output['errors']:
                 print(f"desk: {error['goal'] or 'data'}: {error['message']}", file=sys.stderr)
             return max([0]+[e['code'] for e in output['errors']])
@@ -84,8 +96,24 @@ def main(argv=None):
             else:
                 goals.retire(goal, args.reason)
                 output = {'goal': goal.id, 'event': 'retired'}
+        elif args.command == 'minute':
+            from . import minute
+            if args.action == 'backfill':
+                symbols = sorted({'SPY'} | {strategy.Symbol(symbol=s, reason='requested').symbol for s in args.symbols})
+                options = {k: v for k, v in (('pace', args.pace), ('chunk', args.chunk_days), ('max_requests', args.max_requests)) if v is not None}
+                output = minute.backfill(symbols, args.start, args.end, **options)
+                print(json.dumps(output, sort_keys=True, allow_nan=False))
+                if output['snapshot'] is None:
+                    left = sum(output['pending'].values())
+                    print(f"desk: backfill paused with {f'{left} symbol-days' if left else 'corporate actions'} pending; rerun to resume", file=sys.stderr)
+                    return 4
+                return 0
+            identity = args.snapshot or minute.latest()
+            output = minute.describe(identity) if args.action == 'show' else {'snapshot': identity, 'verified': minute.verify(minute.load(identity))}
         elif args.command == 'calibrate':
-            output = result = goals.calibrate(args.snapshot or data.latest())
+            if args.minute and args.snapshot:
+                raise ValueError('--minute takes the latest minute manifest; pass a manifest id to --snapshot instead')
+            output = result = goals.calibrate(args.snapshot or (data.latest_for('minute') if args.minute else data.latest()))
             print(json.dumps(output, sort_keys=True, allow_nan=False))
             return 0 if result['passed'] else 1
         else:

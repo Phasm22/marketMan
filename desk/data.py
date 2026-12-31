@@ -176,6 +176,9 @@ def load(identity):
     import json
     if len(identity) != 64 or any(c not in '0123456789abcdef' for c in identity):
         raise ValueError('invalid snapshot id')
+    from . import minute
+    if not (state() / 'snapshots' / f'{identity}.json.gz').exists() and minute.is_manifest(identity):
+        return minute.load(identity)
     try:
         snapshot = json.loads(gzip.decompress((state() / 'snapshots' / f'{identity}.json.gz').read_bytes()))
     except (OSError, ValueError, EOFError) as exc:
@@ -195,16 +198,42 @@ def latest():
     return max(files, key=lambda p: (p.stat().st_mtime_ns, p.name)).name.split('.')[0]
 
 
+def freq(snapshot):
+    """'minute' for a minute manifest; daily snapshots carry no field."""
+    return snapshot.get('freq', 'daily')
+
+
+def latest_for(bar_freq):
+    from . import minute
+    return minute.latest() if bar_freq == 'minute' else latest()
+
+
+def sessions(snapshot, symbols):
+    """Trading days every listed symbol has bars on."""
+    if freq(snapshot) == 'minute':
+        from . import minute
+        return minute.sessions(snapshot, symbols)
+    return set.intersection(*[{b[0] for b in snapshot['symbols'][s]['bars']} for s in symbols])
+
+
 def last_date(snapshot, symbols=None):
+    if freq(snapshot) == 'minute':
+        from . import minute
+        return minute.last_date(snapshot, symbols)
     symbols = symbols or [s for s in snapshot['symbols'] if s != '^IRX']
     return min(snapshot['symbols'][s]['bars'][-1][0] for s in symbols)
 
 
 def frame(raw):
     df = pd.DataFrame(raw['bars'], columns=['date', 'open', 'high', 'low', 'close', 'volume']).set_index('date').astype(float)
+    return adjust(df, raw['dividends'])
+
+
+def adjust(df, dividends):
+    """As-of dividend adjustment: prices before each ex-date scaled by (1 - amount / the last close before it)."""
     prices = df[['open', 'high', 'low', 'close']].copy()
     df['asof_factor'] = 1.
-    for day, amount in raw['dividends']:
+    for day, amount in dividends:
         prior = df.index < day
         if prior.any():
             factor = 1 - amount / df.loc[prior, 'close'].iloc[-1]
@@ -224,9 +253,18 @@ class Panel:
     spy: pd.DataFrame
     rf: pd.Series
     dates: pd.Index
+    per_year: int = 252  # bars a year, for annualizing metrics only
+    bars_per_session: int = 1  # minute panels: 390 slots a session on a fixed grid
+
+    @property
+    def sessions(self):
+        return len(self.dates) // self.bars_per_session
 
 
 def panel(snapshot, symbols, start, end):
+    if freq(snapshot) == 'minute':
+        from . import minute
+        return minute.panel(snapshot, symbols, start, end)
     try:
         frames = {s: frame(snapshot['symbols'][s]) for s in set(symbols) | {'SPY'}}
         index = frames['SPY'].index
