@@ -1,15 +1,14 @@
-"""The statistical power gate: math, ledger transparency, draft enforcement, scorecard."""
+"""The simulated power gate: math, ledger transparency, enforcement on every trial, scorecard."""
 from copy import deepcopy
 import json
 from pathlib import Path
-from statistics import NormalDist
 
 import pytest
 import yaml
 
-from desk import cli, data, evaluate, forward, goals, report
+from desk import cli, data, engine, evaluate, forward, goals, report, strategy
 from desk.common import digest, state
-from power_helpers import fresh, full, goal  # noqa: F401  (fixtures: grandfathered goal, gated fresh)
+from power_helpers import full, goal  # noqa: F401  (fixture: grandfathered goal; `fresh` is defined below)
 
 
 @pytest.fixture(autouse=True)
@@ -22,16 +21,30 @@ def passing_null(monkeypatch):
     monkeypatch.setattr(evaluate, 'null', lambda *a, **kw: {'percentile': 1., 'reason': None, 'count': 800})
 
 
-def variant(goal, tmp_path, name, days=None, entry=None, **changes):
-    """The goal pointed at a copy of its strategy with other exits (or entry) and any goal fields changed."""
+TIMED = {'r1': {'fn': 'ret', 'args': [1]}}
+
+
+def variant(goal, tmp_path, name, days=None, entry=None, indicators=None, **changes):
+    """The goal pointed at a copy of its strategy with other exits (or entry, indicators) and any goal fields changed."""
     content = yaml.safe_load(Path(goal.strategy).read_text())
     if days is not None:
         content['exits'] = {'max_days': days}
     if entry is not None:
         content['entry'] = entry
+    if indicators is not None:
+        content['indicators'] = indicators
     path = tmp_path/f'{name}.yaml'
     path.write_text(yaml.safe_dump(content))
     return goals.Goal.model_validate({**full(goal), 'strategy': str(path), **changes})
+
+
+@pytest.fixture
+def fresh(goal, tmp_path):
+    """A gated goal with timing to test: in after a down day, out after 8 sessions. ~50 trades in-sample, too few to
+    see 20 bps (about a third of the time); `days=1` makes ~165, which see it nearly always.
+    (An always-in rule like the conftest's `close > 0` has nothing to time, so shifting it cannot test it.)"""
+    timed = variant(goal, tmp_path, 'timed', days=8, entry='r1 < 0', indicators=TIMED)
+    return goals.Goal.model_validate({**full(timed), 'grandfathered': False})
 
 
 def power_checks(goal):
@@ -47,78 +60,56 @@ def goals_dir(tmp_path, goal):
 
 # --- the math -----------------------------------------------------------------------------------------------
 
-def test_alpha_parameterized_trade_count():
-    assert NormalDist().inv_cdf(1 - .05/10) == pytest.approx(2.5758, abs=1e-3)
-    n = evaluate.power_trades(120, 40, .05/10)
-    assert n == pytest.approx(((NormalDist().inv_cdf(.995) + .842) * 3) ** 2)
-    # At the holdout alpha it is the formula time_to_answer already ships.
-    shipped = evaluate.time_to_answer(.012, 40, 1)['trades']
-    assert evaluate.power_trades(120, 40, .05) == pytest.approx(shipped, rel=1e-3)
-    assert evaluate.power_trades(None, 40, .005) is None
-    assert evaluate.power_trades(120, 0, .005) is None
+def book(snapshot, entry='r1 < 0', days=1):
+    spec = strategy.Strategy.model_validate({'name': 'timed', 'universe': [{'symbol': 'AAA', 'reason': 'synthetic'}],
+                                             'indicators': TIMED, 'entry': entry, 'exits': {'max_days': days}})
+    panel = data.panel(snapshot, spec.symbols, '2000-01-03', '2001-12-31')
+    return panel, engine.run(panel, spec, 5, 'cash').trades
 
 
-def test_power_at_the_needed_count_is_eighty_percent():
-    n = evaluate.power_trades(120, 20, .005)
-    assert evaluate.power_at(n, 120, 20, .005) == pytest.approx(.8, abs=1e-3)
-    assert evaluate.power_at(0, 120, 20, .005) == 0.
+def test_power_sees_what_a_sharp_schedule_can_and_refuses_a_blunt_one(snapshot):
+    sharp = evaluate.power(*book(snapshot, days=1), 20, 2, 480, seed=1)
+    blunt = evaluate.power(*book(snapshot, days=8), 20, 2, 480, seed=1)
+    assert sharp['passed'] and sharp['reason'] is None
+    assert all(w['ok'] and w['power'] >= .8 and w['smallest_edge_bps'] <= 20 for w in sharp['windows'].values())
+    assert not blunt['passed'] and 'finds a 20 bps edge' in blunt['reason'] and 'smallest edge it finds' in blunt['reason']
+    assert all(w['power'] < .8 and w['smallest_edge_bps'] > 20 for w in blunt['windows'].values())
+    for result in (sharp, blunt):  # the bars, and the gate's own luck on each schedule stays within them
+        inside, out = result['windows']['in_sample'], result['windows']['holdout']
+        assert inside['alpha'] == pytest.approx(.025) and out['alpha'] == pytest.approx(.05)
+        assert inside['false_pass'] <= inside['false_pass_allowed'] and out['false_pass'] <= out['false_pass_allowed']
+        assert result['method'] == 'simulated_common_shift' and result['sims'] == evaluate.POWER_SIMS
+    assert evaluate.power(*book(snapshot, days=1), 20, 2, 480, seed=1) == sharp  # seeded
+    # A larger claim is easier to see: the same blunt schedule finds 300 bps.
+    assert evaluate.power(*book(snapshot, days=8), 300, 2, 480, seed=1)['passed']
 
 
-def test_both_windows_use_the_trial_adjusted_alpha_and_the_pass_boundary():
-    needed = evaluate.power_trades(120, 40, .005)
-    assert 105 < needed < 106
-    # 252 sessions each way makes expected trades exactly the closed count.
-    ok = evaluate.power_gate(40, 10, 120, 106, 252, 252)
-    assert ok['passed'] and ok['reason'] is None
-    for window in ok['windows'].values():
-        assert window['alpha'] == .005 and window['ok'] and window['trades_needed'] == needed and window['sd_bps'] == 120
-    bad = evaluate.power_gate(40, 10, 120, 105, 252, 252)
-    assert not bad['passed'] and all(not w['ok'] for w in bad['windows'].values())
-    assert 'needs' in bad['reason']
-    # The claimed edge, not a measured mean, drives the count: halve it and the need quadruples.
-    assert evaluate.power_gate(20, 10, 120, 106, 252, 252)['windows']['holdout']['trades_needed'] == pytest.approx(4*needed)
+def test_holdout_expectation_and_the_thirty_trade_floor(snapshot):
+    panel, trades = book(snapshot, 'r1 < -0.01', 8)
+    sparse = evaluate.power(panel, trades, 1000, 2, 480, seed=1)
+    assert len(trades) < 30 and not sparse['passed'] and 'minimum 30' in sparse['reason']
+    assert sparse['windows']['in_sample']['trades'] == len(trades)
+    assert sparse['windows']['holdout']['trades'] == pytest.approx(len(trades) * 480 / len(panel.dates))
 
 
-def test_holdout_expectation_is_rate_times_years_and_can_bind():
-    gate = evaluate.power_gate(40, 10, 120, 1700, 4284, 1260)  # 100 trades a year in, 5 years of holdout
-    assert gate['windows']['holdout']['trades_expected'] == pytest.approx(1700*1260/4284)
-    assert gate['windows']['in_sample']['trades_expected'] == 1700
-    assert gate['windows']['holdout']['years'] == gate['windows']['in_sample']['years'] == pytest.approx(
-        gate['windows']['holdout']['trades_needed'] / (1700*252/4284))
-    # Plenty in-sample (170 >= 105.2) but the five-year holdout expects only ~50.
-    sparse = evaluate.power_gate(40, 10, 120, 170, 4284, 1260)
-    assert sparse['windows']['in_sample']['ok'] and not sparse['windows']['holdout']['ok'] and not sparse['passed']
-
-
-def test_floor_of_thirty_trades_and_zero_trade_dry_runs():
-    few = evaluate.power_gate(1000, 10, 50, 12, 4284, 1260)  # needs ~2 trades, but 12 in 17 years is not enough
-    assert not few['passed'] and 'minimum 30' in few['reason']
-    assert not few['windows']['in_sample']['ok'] and few['windows']['in_sample']['trades_needed'] < 30
-    none = evaluate.power_gate(40, 10, None, 0, 4284, 1260)
-    assert not none['passed']
-    assert none['windows']['in_sample']['trades_needed'] is None and none['windows']['in_sample']['years'] is None
-    assert none['windows']['in_sample']['trades_expected'] == 0
-    # sd = 0 computes zero trades needed; the floor still decides.
-    flat = evaluate.power_gate(40, 10, 0., 20, 252, 252)
-    assert flat['windows']['in_sample']['trades_needed'] == 0 and not flat['passed']
-    assert evaluate.power_gate(40, 10, 0., 40, 252, 252)['passed']
+def test_a_gate_that_passes_by_luck_too_often_is_refused(snapshot, monkeypatch):
+    panel, trades = book(snapshot, days=1)
+    honest = evaluate.power(panel, trades, 20, 2, 480, seed=1)
+    real = evaluate.Book.shifted
+    # Break the null: every shifted copy scores far below the traded book, so even no edge "passes".
+    monkeypatch.setattr(evaluate.Book, 'shifted', lambda self, lo, hi, shifts: (lambda v: (v[0] - (len(shifts) > 1), v[1]))(real(self, lo, hi, shifts)))
+    broken = evaluate.power(panel, trades, 20, 2, 480, seed=1)
+    assert honest['passed'] and not broken['passed'] and 'by luck' in broken['reason']
+    assert broken['windows']['in_sample']['false_pass'] == 1
 
 
 @pytest.mark.parametrize('edge', [0, -5])
-def test_nonpositive_edge_is_rejected_before_any_computation(edge):
-    gate = evaluate.power_gate(edge, 10, 120, 5000, 4284, 1260)
+def test_a_power_result_that_was_never_computed(edge):
+    gate = evaluate.rejected_power(edge, 10, 'claimed edge must be positive')
     assert not gate['passed'] and 'positive' in gate['reason']
+    assert gate['windows']['in_sample']['alpha'] == pytest.approx(.005) and gate['windows']['holdout']['alpha'] == pytest.approx(.05)
     for window in gate['windows'].values():
-        assert window['alpha'] == .005 and window['ok'] is False
-        assert all(window[k] is None for k in ('trades_expected', 'sd_bps', 'trades_needed', 'years'))
-
-
-def test_sparse_versus_dense_planted_edges():
-    sparse = lambda edge: evaluate.power_gate(edge, 10, 120, 170, 4284, 1260)  # ~10 trades a year
-    dense = lambda edge: evaluate.power_gate(edge, 10, 120, 1360, 4284, 1260)  # ~80 trades a year
-    assert not sparse(0)['passed'] and not dense(0)['passed']
-    assert not sparse(20)['passed'] and not sparse(40)['passed']
-    assert dense(40)['passed']
+        assert window['ok'] is False and all(window[k] is None for k in ('trades', 'power', 'smallest_edge_bps', 'false_pass'))
 
 
 # --- the ledger -----------------------------------------------------------------------------------------------
@@ -167,11 +158,9 @@ def test_draft_goal_cannot_run_without_a_passing_check(fresh, snapshot, tmp_path
     assert check['passed'] is False and check['reason'] and not check['informational']
     assert check['strategy_id'] and check['snapshot_id'] == identity and check['engine_hash'] == goals.engine_hash()
     inside, holdout = check['windows']['in_sample'], check['windows']['holdout']
-    assert inside['alpha'] == holdout['alpha'] == pytest.approx(.025)
-    assert inside['trades_expected'] >= 30 and inside['sd_bps'] > 0
-    assert inside['trades_needed'] > inside['trades_expected'] and not inside['ok'] and not holdout['ok']
-    assert holdout['trades_expected'] == pytest.approx(check['trades_closed'] * check['holdout_sessions'] / check['in_sample_sessions'])
-    assert inside['trades_needed'] == holdout['trades_needed']
+    assert inside['alpha'] == pytest.approx(.025) and holdout['alpha'] == pytest.approx(.05)
+    assert inside['trades'] >= 30 and inside['power'] < .8 and not inside['ok'] and not holdout['ok']
+    assert holdout['trades'] == pytest.approx(check['trades_in_sample'] * check['holdout_sessions'] / check['in_sample_sessions'])
     # Same inputs again: still refused, not recorded twice.
     size = len(goals.ledger())
     with pytest.raises(ValueError, match='power check'):
@@ -217,8 +206,8 @@ def test_a_cached_check_never_authorizes_a_run_after_the_windows_change(fresh, s
 def test_failed_then_passing_check_at_the_same_edge(fresh, snapshot, tmp_path, passing_null):
     identity = data.save(snapshot)
     with pytest.raises(ValueError, match='power check'):
-        goals.run_goal(fresh, identity)  # four-day trades: ~100 of them, ~350 needed
-    sharper = variant(fresh, tmp_path, 'one-day', days=1)  # one-day trades: ~260, ~90 needed
+        goals.run_goal(fresh, identity)  # eight-day trades: ~50 of them, a 20 bps edge found about a third of the time
+    sharper = variant(fresh, tmp_path, 'one-day', days=1)  # one-day trades: ~165, found nearly always
     assert goals.run_goal(sharper, identity)['type'] == 'run'
     failed, passed = power_checks(fresh)
     assert (failed['passed'], passed['passed']) == (False, True)
@@ -262,14 +251,14 @@ def test_dry_run_never_reads_holdout_prices(fresh, snapshot, tmp_path):
             bar[1:5] = [x*1.3 for x in bar[1:5]]
     second = goals.power_check(good, data.save(moved))
     assert second['id'] != first['id']
-    assert second['windows'] == first['windows'] and second['trades_closed'] == first['trades_closed']
+    assert second['windows'] == first['windows'] and second['trades_in_sample'] == first['trades_in_sample']
     calendar = sum('2002-01-01' <= b[0] <= '2003-10-31' for b in snapshot['symbols']['AAA']['bars'])
     assert first['holdout_sessions'] == calendar > 0
 
 
 def test_daily_skips_a_blocked_draft_goal_without_an_error(fresh, goal, snapshot, tmp_path, passing_null, monkeypatch, capsys):
     identity = data.save(snapshot)
-    directory = goals_dir(tmp_path, fresh)  # G-test: draft, four-day trades at 20 bps, blocked by the gate
+    directory = goals_dir(tmp_path, fresh)  # G-test: draft, eight-day trades at 20 bps, blocked by the gate
     other = goals.Goal.model_validate({**full(goal), 'id': 'G-other'})  # grandfathered: runs as usual
     (directory/'G-other.yaml').write_text(yaml.safe_dump(full(other)))
     first = forward.daily(directory, 1, identity)
@@ -337,8 +326,8 @@ def test_nonpositive_edge_loads_and_is_rejected_on_the_ledger(fresh, snapshot, t
     assert 'power check' in capsys.readouterr().err
     [check] = power_checks(zero)
     assert not check['passed'] and 'positive' in check['reason'] and check['claimed_edge_bps'] == edge
-    assert check['trades_closed'] is None  # no dry run for an edge that can never pass
-    assert all(check['windows'][w][k] is None for w in ('in_sample', 'holdout') for k in ('trades_expected', 'sd_bps', 'trades_needed', 'years'))
+    assert check['trades_in_sample'] is None  # no dry run for an edge that can never pass
+    assert all(check['windows'][w][k] is None for w in ('in_sample', 'holdout') for k in ('trades', 'power', 'smallest_edge_bps', 'false_pass'))
     assert cli.main(['--goals-dir', str(directory), 'goal', 'power', zero.id]) == 1  # the same record, nonzero for a gated goal
     assert len(power_checks(zero)) == 1
     assert [r['type'] for r in goals.history(zero.id)] == ['power_check']
@@ -348,8 +337,8 @@ def test_zero_trade_dry_run_records_nulls(fresh, snapshot, tmp_path):
     identity = data.save(snapshot)
     idle = variant(fresh, tmp_path, 'never', entry='close < 0')
     empty = goals.power_check(idle, identity)
-    assert not empty['passed'] and empty['trades_closed'] == 0
-    assert empty['windows']['in_sample']['sd_bps'] is None and empty['windows']['in_sample']['trades_needed'] is None
+    assert not empty['passed'] and empty['trades_in_sample'] == 0 and 'no trades' in empty['reason']
+    assert empty['windows']['in_sample']['power'] is None and empty['windows']['in_sample']['smallest_edge_bps'] is None
 
 
 def test_grandfathered_goals_skip_the_gate_and_get_one_info_check(goal, snapshot, passing_null, tmp_path, capsys):
@@ -371,11 +360,11 @@ def test_goal_power_cli_exits_nonzero_for_a_failing_gated_goal(fresh, snapshot, 
     assert json.loads(capsys.readouterr().out)['passed'] is False
 
 
-def test_the_live_goals_are_grandfathered():
+def test_only_closed_live_goals_are_grandfathered():
     live = {g.id: g for g in goals.load_all()}
-    for goal_id in ('G-002', 'G-003', 'G-004'):
-        assert live[goal_id].grandfathered
-    assert not live['G-005'].grandfathered
+    # G-003 failed at holdout and G-004 is closed; every goal that can still run a trial is power-checked.
+    assert {g for g, goal in live.items() if goal.grandfathered} == {'G-003', 'G-004'}
+    assert all(live[g].trial_budget == 3 for g in ('G-002', 'G-004', 'G-005', 'G-009'))
     assert all('grandfathered' not in goals.config(g) for g in live.values())
 
 
@@ -385,7 +374,7 @@ def test_scorecard_without_a_check_is_null_and_unavailable(goal, fresh, tmp_path
     for target, flags in ((fresh, []), (goal, ['UNDERPOWERED'])):
         card = report.scorecard(goals_dir(tmp_path, target))['goals'][0]
         assert card['claimed_edge_bps'] == 20 and card['flags'] == flags
-        assert card['power']['check'] is None and card['power']['sd_bps'] is None and card['power']['passed'] is None
+        assert card['power']['check'] is None and card['power']['smallest_edge_bps'] is None and card['power']['passed'] is None
         assert all(v is None for w in card['power']['windows'].values() for v in w.values())
         assert report.markdown(report.scorecard(goals_dir(tmp_path, target))).count('unavailable') >= 2
     json.dumps(card, allow_nan=False)
@@ -401,17 +390,18 @@ def test_scorecard_reads_the_recorded_check(goal, fresh, snapshot, tmp_path, pas
     [check] = power_checks(fresh)
     assert (state()/'ledger.jsonl').read_bytes() == before  # read-only
     assert card['flags'] == ['UNDERPOWERED'] and card['power']['passed'] is False
-    assert card['power']['check'] == check['id'] and card['power']['sd_bps'] == check['windows']['in_sample']['sd_bps']
+    assert card['power']['check'] == check['id']
+    assert card['power']['smallest_edge_bps'] == max(check['windows'][w]['smallest_edge_bps'] for w in ('in_sample', 'holdout'))
     for name in ('in_sample', 'holdout'):
-        assert card['power']['windows'][name] == {k: check['windows'][name][k] for k in ('trades_needed', 'trades_expected', 'years', 'ok')}
+        assert card['power']['windows'][name] == {k: check['windows'][name][k] for k in ('trades', 'power', 'smallest_edge_bps', 'false_pass', 'ok')}
     text = report.markdown(report.scorecard(directory))
-    assert 'UNDERPOWERED' in text and 'unavailable' not in text and str(check['windows']['holdout']['trades_needed']) in text
-    # A later passing check clears the flag; the displayed time-to-answer line is untouched.
+    assert 'UNDERPOWERED' in text and 'unavailable' not in text and str(check['windows']['holdout']['power']) in text
+    # A later passing check clears the flag.
     good = variant(fresh, tmp_path, 'good', days=1)
     goals.run_goal(good, identity)
     card = report.scorecard(directory)
     assert card['goals'][0]['flags'] == [] and card['goals'][0]['power']['passed'] is True
-    assert 'Time to answer:' in report.markdown(card)
+    assert 'Time to answer:' not in report.markdown(card)
     assert cli.main(['scorecard', '--json', '--goals-dir', str(directory)]) == 0
     assert json.loads(capsys.readouterr().out)['goals'][0]['power']['passed'] is True
     # A grandfathered goal is flagged whatever its check says.
@@ -441,3 +431,49 @@ def test_a_failure_is_not_rewritten_every_night_but_a_pass_is_rechecked(fresh, s
     assert goals.power_check(passing, first)['passed'] is True
     again = goals.power_check(passing, tonight)  # a pass on another snapshot does not stand in for this one
     assert again['passed'] is True and again['snapshot_id'] == tonight and len(goals.ledger()) == size + 2
+
+
+def test_a_trial_budget_may_shrink_but_never_grow(goal, spec):
+    first = {'type': 'run', 'stage': 'in_sample', 'strategy': spec.model_dump(), 'goal_config': goals.config(goal)}  # budget 2
+    goals.validate_fixed(goals.Goal.model_validate({**full(goal), 'trial_budget': 1}), [first])
+    with pytest.raises(ValueError, match='trial_budget is frozen'):
+        goals.validate_fixed(goals.Goal.model_validate({**full(goal), 'trial_budget': 3}), [first])
+
+
+def test_the_reference_is_declared_frozen_and_part_of_the_power_key(goal, spec):
+    # Cash is what every run before the field meant, so it stays out of goal_config and old configs are unchanged.
+    assert goal.measured_against == 'cash' and 'measured_against' not in goals.config(goal)
+    peers = goals.Goal.model_validate({**full(goal), 'measured_against': 'peers'})
+    assert goals.config(peers)['measured_against'] == 'peers'
+    first = {'type': 'run', 'stage': 'in_sample', 'strategy': spec.model_dump(), 'goal_config': goals.config(goal)}
+    goals.validate_fixed(goal, [first])  # an old record without the field reads as cash
+    with pytest.raises(ValueError, match='measured_against is frozen'):
+        goals.validate_fixed(peers, [first])
+    with pytest.raises(ValueError, match='measured_against is frozen'):
+        goals.validate_fixed(goal, [{**first, 'goal_config': goals.config(peers)}])
+    # A pass measured against one reference never authorizes a run measured against the other.
+    assert goals.power_key(goal, spec, 'snap') != goals.power_key(peers, spec, 'snap')
+
+
+def test_live_goals_declare_the_reference_their_claim_needs():
+    live = {g.id: g for g in goals.load_all()}
+    assert {g: live[g].measured_against for g in ('G-002', 'G-005', 'G-009')} == {'G-002': 'cash', 'G-005': 'peers', 'G-009': 'cash'}
+
+
+def test_every_new_trial_is_power_checked_not_only_the_first(fresh, snapshot, tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate, 'null', lambda *a, **kw: {'percentile': .1, 'reason': None, 'count': 800})  # trials miss
+    identity = data.save(snapshot)
+    budget = goals.Goal.model_validate({**full(variant(fresh, tmp_path, 'sharp', days=1)), 'trial_budget': 3})
+    assert goals.run_goal(budget, identity)['status'] == 'failed_trial'  # trial 1: powered, ran, missed
+    blunt = variant(fresh, tmp_path, 'blunt', days=8).strategy
+    with pytest.raises(goals.PowerGateRejected, match='finds a 20 bps edge'):
+        goals.iterate(budget, blunt)  # an unanswerable version is refused before it is registered
+    assert [r['type'] for r in goals.history(budget.id)][-1] == 'power_check' and goals.current(budget) == ('in_sample', 'failed_trial')
+    # A version registered without a check (an older desk) is still refused before its run spends a trial.
+    goals.record({'type': 'iterate', 'goal': budget.id, 'strategy_path': blunt, 'strategy_id': strategy.load(Path(blunt)).id})
+    with pytest.raises(goals.PowerGateRejected, match='power check'):
+        goals.run_goal(budget, identity)
+    assert len(goals.trials(goals.history(budget.id))) == 1
+    # A powered version iterates and runs as trial 2.
+    goals.iterate(budget, variant(fresh, tmp_path, 'sharp-two', days=1, entry='r1 < 0.0001').strategy)
+    assert goals.run_goal(budget, identity)['trial'] == 2

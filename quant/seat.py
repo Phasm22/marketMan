@@ -196,7 +196,7 @@ def pct(value):
 
 
 def summary(run):
-    gate = next(g for g in run['gates'] if g['name'] == 'matched_random_null')
+    gate = next(g for g in run['gates'] if g['name'] in ('random_timing', 'matched_random_null'))
     text = f"beat {pct(gate['value'])} of random timings, needs {pct(gate['required'])}"
     if run['stage'] == 'holdout':
         bars = {b['name']: b for b in run['bars']}

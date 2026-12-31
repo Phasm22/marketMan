@@ -1,5 +1,10 @@
 # Paper trading desk: statistical power
 
+> **Superseded 2026-12-30.** The formula below assumed independent trades; bunched trades made it optimistic by
+> 1.5-7x, and it described a different test from the gate that decided. The desk now simulates power through the gate
+> itself on every trial: see "Power, on every trial" in [SPEC.md](SPEC.md) and the
+> [post-mortem](postmortems/2026-12-30-matched-null.md). Kept as the record of what ran from 2026-12-27 to 12-30.
+
 2026-12-27 · TJ + Hermes · repo `Phasm22/marketMan` (base `dev`) · companion to `docs/desk/SPEC.md`, which it does not amend
 
 ## Problem

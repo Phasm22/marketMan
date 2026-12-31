@@ -10,9 +10,10 @@ title: Trend pullback on 38 ETFs
 hypothesis: Buying pullbacks to the 20-50 day zone inside an established uptrend, with a 3 ATR trailing exit, earns at least 60 bps a trade above random timing after costs, and is worth leaving SPY.
 strategy: strategies/G-009-trend-pullback.yaml
 claimed_edge_bps: 60
+measured_against: cash  # the claim is when to hold each fund (trend pullbacks), market moves included (TJ 2026-12-30)
 idle: benchmark
 cost_bps: 5
 windows:
   in_sample: [2005-01-03, 2021-12-31]
   holdout: [2022-01-03, 2026-12-24]
-trial_budget: 10
+trial_budget: 3  # 10 until 2026-12-30; lowered to 3 (TJ) with the common-shift gate: a 98.3% first-stage bar instead of 99.5%

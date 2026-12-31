@@ -4,12 +4,15 @@ from .common import state
 
 
 def power(check):
-    """The latest power_check record as scorecard fields; all null (never recomputed) when the goal has none."""
-    keys = ('trades_needed', 'trades_expected', 'years', 'ok')
+    """The current power_check record as scorecard fields; all null (never recomputed) when the goal has none.
+
+    smallest_edge_bps is the larger of the two windows' (None when either finds nothing up to the largest edge tried)."""
+    keys = ('trades', 'power', 'smallest_edge_bps', 'false_pass', 'ok')
     windows = (check or {}).get('windows') or {}
+    smallest = [(windows.get(w) or {}).get('smallest_edge_bps') for w in ('in_sample', 'holdout')]
     return {'check': check['id'] if check else None, 'passed': check['passed'] if check else None,
             'informational': check['informational'] if check else None, 'reason': check['reason'] if check else None,
-            'sd_bps': (windows.get('in_sample') or {}).get('sd_bps'),
+            'smallest_edge_bps': max(smallest) if check and None not in smallest else None,
             'windows': {w: {k: (windows.get(w) or {}).get(k) for k in keys} for w in ('in_sample', 'holdout')}}
 
 
@@ -41,8 +44,8 @@ def scorecard(directory=None):
         check = current_check(goal, records)
         cards.append({'id': goal.id, 'title': goal.title, 'hypothesis': goal.hypothesis, 'stage': stage, 'status': status,
                       'trials': {'used': len(goals.trials(records)), 'budget': goal.trial_budget},
-                      'holdout_looks': len(goals.holdouts(records)), 'time_to_answer': latest.get('time_to_answer'), 'runs': runs,
-                      'claimed_edge_bps': goal.claimed_edge_bps, 'grandfathered': goal.grandfathered,
+                      'holdout_looks': len(goals.holdouts(records)), 'runs': runs,
+                      'claimed_edge_bps': goal.claimed_edge_bps, 'measured_against': goal.measured_against, 'grandfathered': goal.grandfathered,
                       'power': power(check), 'flags': ['UNDERPOWERED'] if goal.grandfathered or (check and not check['passed']) else []})
     # Count all recorded goals, including ones no longer in the goals directory.
     trial_pairs = {(r['goal'], r['strategy_id']): r['goal_config']['trial_budget'] for r in all_records if r['type'] == 'run' and r['stage'] == 'in_sample'}
@@ -58,14 +61,14 @@ def markdown(card):
     lines = ['| Goal | Stage | Status | Trials | Holdout looks | Flags |', '|---|---|---|---|---|---|']
     for goal in card['goals']:
         lines.append(f"| {goal['id']} — {goal['title']} | {goal['stage']} | {goal['status']} | {goal['trials']['used']}/{goal['trials']['budget']} | {goal['holdout_looks']} | {' '.join(goal['flags'])} |")
-    lines += ['', '| Goal | Edge (bps) | σ (bps) | Window | Needed | Expected | Years | Pass |', '|---|---|---|---|---|---|---|---|']
+    lines += ['', '| Goal | Edge (bps) | Window | Trades | Power | Smallest edge found (bps) | Lucky passes | Pass |', '|---|---|---|---|---|---|---|---|']
     for goal in card['goals']:
         p = goal['power']
         for window, w in p['windows'].items():
             if p['check'] is None:
-                lines.append(f"| {goal['id']} | {goal['claimed_edge_bps']} | unavailable | {window} | unavailable | unavailable | unavailable | unavailable |")
+                lines.append(f"| {goal['id']} | {goal['claimed_edge_bps']} | {window} | unavailable | unavailable | unavailable | unavailable | unavailable |")
             else:
-                lines.append(f"| {goal['id']} | {goal['claimed_edge_bps']} | {p['sd_bps']} | {window} | {w['trades_needed']} | {w['trades_expected']} | {w['years']} | {w['ok']} |")
+                lines.append(f"| {goal['id']} | {goal['claimed_edge_bps']} | {window} | {w['trades']} | {w['power']} | {w['smallest_edge_bps']} | {w['false_pass']} | {w['ok']} |")
     for goal in card['goals']:
         for run in goal['runs'].values():
             if run:
@@ -75,7 +78,6 @@ def markdown(card):
                 lines.extend(['', '| Gate/bar | Value | Required | Passed | Decides |', '|---|---|---|---|---|'])
                 for row in run['gates']+run['bars']:
                     lines.append(f"| {row['name']} | {row['value']} | {row['required']} | {row['passed']} | {row['decides']} |")
-                lines.extend(['', f"Time to answer: {run['time_to_answer']['trades']} trades / {run['time_to_answer']['years']} years."])
                 r = run.get('regime')
                 if r:  # informational, never decides; runs before 2026-12-30 have none
                     lines.append(f"Regime (informational): trending {r['trending']['trades']} trades at {r['trending']['mean_bps']} bps, "

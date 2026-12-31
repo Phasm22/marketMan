@@ -34,7 +34,7 @@ A goal answers two separate questions, both after costs, on the same window and 
 
 | Gate | Stage | Criterion |
 |---|---|---|
-| **Matched random null** | in_sample | total return above the `1 - 0.05 / trial_budget` percentile of random-entry clones (same symbols, trade count and holding periods, seeded). Budget 10 means the 99.5th |
+| **Random timing** | in_sample | mean trade excess above the `1 - 0.05 / trial_budget` percentile of the same schedule moved by one common offset (common-shift null, below). Budget 3 means the 98.3rd |
 | **Fresh data** | holdout | above the 95th percentile of the same null, rebuilt inside the holdout window |
 | **Still behaving** | paper_forward | ≥ 60 trading days **and** ≥ 30 closed trades, mean trade excess no worse than the one-sided 5% limit of its in-sample distribution, no kill switch, no signal drift |
 
@@ -55,15 +55,42 @@ payoff are reported, never decide.
 
 **Costs.** 5 bps per side by default, stricter allowed, looser not. Parking idle money in SPY pays costs on that leg too.
 
-**Trials.** A goal declares its `trial_budget` up front and every trial is judged at `0.05 / trial_budget`. The null uses
-at least `20 × trial_budget / 0.05` clones, so the tail is resolved. When the budget is spent, the goal is done.
+**Common-shift null** (2026-12-30, replaces the matched null). A trade's excess is its log return after costs minus a
+reference over the same sessions. Each goal declares the reference from its claim (`measured_against`, frozen with the
+claim after the first run):
+
+| `measured_against` | Reference | Tests | Use for |
+|---|---|---|---|
+| `cash` (default) | T-bill return | when to hold each fund, market timing included | timing claims: G-002, G-004, G-009 |
+| `peers` | the other funds' mean log move | which fund to hold; the swing they share cancels | selection claims: G-005 |
+
+`peers` is blind to timing the funds share: a dip buy across SPY and QQQ cancels to zero against each other, so a
+timing claim measured that way gets a power check that looks sharp and a verdict that cannot see its idea. That nearly
+shipped on 2026-12-30 (G-002 "caught" 15 bps against peers, 60 bps against cash). Runs before the field are read as cash.
+The null moves the whole schedule by one offset, every fund together, to every start at least 63 sessions away (trades
+pushed past the end wrap to the start). Trades that bunched on the same days stay bunched, so bunching cannot pass for
+skill. The matched null it replaces placed each fund's trades independently; for G-009, signal-free schedules with
+G-009's bunching passed its 99.5% bar 11-17% of the time instead of 0.5%
+([post-mortem](postmortems/2026-12-30-matched-null.md)). The test assumes a signal-free schedule looks the same
+shifted; a rule that is almost always invested has nothing to time, and the test cannot judge it.
+
+**Trials.** A goal declares its `trial_budget` up front and every trial is judged at `0.05 / trial_budget`. The budget
+may shrink after the first run, never grow: spent trials were judged at a stricter bar, so the lucky-pass chance stays
+under 5%. Every goal is at 3 since 2026-12-30 (TJ). When the budget is spent, the goal is done.
 
 **Holdout burn.** One holdout evaluation per strategy, at most 3 per goal. The scorecard also shows desk-wide holdout
 looks and expected lucky in-sample passes (the sum of `0.05 / trial_budget` over all trials), because goals share the same history.
 
-**Time to answer.** Every goal shows how many trades and years it needs to detect its claimed edge (95% confidence, 80%
-power). A goal that needs 20 years says so before it starts.
-The per-window power gate that enforces this at draft is specified in [SPEC-power.md](SPEC-power.md).
+**Power, on every trial.** Before a version is registered (`desk goal iterate`) and before any new trial runs, the desk
+simulates the gate on that version's own in-sample schedule. It moves the schedule to a random offset, plants the
+claimed edge in every trade, and asks whether the edge beats shifts of itself. This runs 300 times over the whole
+in-sample window at the trial bar, and over windows as long as the holdout (drawn inside the in-sample window, so
+holdout prices are never read) at 95%. A version must find its claimed edge 80% of the time in both, with at least 30
+trades. The same draws with no planted edge give the gate's own lucky-pass rate on that schedule, and a version is
+refused if that rate is above its bar plus 3 standard errors.
+The scorecard shows each goal's smallest detectable edge, so a goal that cannot answer its claim says so before a
+trial is spent. Only closed goals (G-003, G-004) are grandfathered. [SPEC-power.md](SPEC-power.md) is the 2026-12-27
+formula gate this replaces; its trade-count math assumed independent trades.
 
 **Universe honesty.** Symbols carry a one-line reason they were chosen. Single stocks picked today are flagged `hindsight`:
 question 2 is then reported and can't pass, because random timing on NVDA/AAPL/MSFT beats SPY's CAGR 99% of the time.
@@ -147,11 +174,14 @@ draft ──▶ in_sample ──▶ holdout ──▶ paper_forward ──▶ pa
 ## Seed goals
 
 - **Controls** (`desk calibrate`, in CI and at every deploy). No-edge strategies must clear the 95th-percentile null 2-8% of
-  the time, strategies with 80 bps/trade planted at least 80%, and buy and hold must tie SPY within 0.1%/yr. If one breaks, no verdict counts.
+  the time, both with each fund on its own random calendar and with every fund on one shared calendar (the bunching
+  that fooled the matched null). Strategies with 80 bps/trade planted must clear it at least 80%, and buy and hold must
+  tie SPY within 0.1%/yr. If one breaks, no verdict counts.
 - **G-002 first swing goal.** RSI(2) mean reversion on SPY and QQQ: buy when RSI(2) < 10 and the close is above SMA(200),
   exit when the close is above SMA(5) or after 10 days.
 - **G-003 the same rule with breadth.** G-002's rule on nine ETFs, because two symbols can't answer in a useful time.
-- **G-004 auto-quant** (2026-12-27). The quant seat iterates on the nine ETFs with a budget of 10. See below.
+- **G-004 auto-quant** (2026-12-27). The quant seat iterated on the nine ETFs. Closed 2026-12-30: the budget fell to 3
+  with three trials spent, and its 20 bps claim is below what its test can see (about 40 at best).
 - **G-009 trend pullback** (TJ, 2026-12-29). Buy pullbacks to the 20-50 day zone inside an uptrend, 3 ATR trailing exit,
   on 38 ETFs because nine cannot answer it. Claims 60 bps a trade: not derived from published evidence, it is the
   smallest edge the holdout can resolve at this rule's trade rate, so the claim under test is "at least 60 bps".
