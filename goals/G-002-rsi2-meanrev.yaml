@@ -3,9 +3,11 @@ title: RSI2 mean reversion
 hypothesis: Short oversold moves in an uptrend revert enough to beat matched random entries after costs.
 strategy: strategies/rsi2-spy-qqq.yaml
 claimed_edge_bps: 20
+measured_against: cash  # the claim is market timing (buy SPY/QQQ dips); against the other fund it would cancel to zero (TJ 2026-12-30)
 idle: benchmark
 cost_bps: 5
 windows:
   in_sample: [2005-01-03, 2021-12-31]
   holdout: [2022-01-03, 2026-12-24]
-trial_budget: 10
+trial_budget: 3  # 10 until 2026-12-30; lowered to 3 (TJ) with the common-shift gate: a 98.3% first-stage bar instead of 99.5%
+# grandfathered until 2026-12-30: its next trial is power-checked like any open goal

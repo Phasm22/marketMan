@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""After the close: run the desk, refresh one scorecard view, push only on a stage change or an error.
+"""After the close: run the desk, recalibrate after an engine change, refresh one scorecard view,
+push only on a stage change or an error.
 
-Exit code is the desk's (3 = data missing, systemd retries), or 1 if publishing or notifying failed.
+Exit code is the desk's (3 = data missing, systemd retries), or 1 if calibration, publishing or notifying failed.
 """
 from datetime import date
 import json
@@ -14,16 +15,48 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 STATE = Path(os.environ.get('DESK_STATE', '~/.local/state/desk')).expanduser()
 PLUGIN = Path.home()/'.hermes/plugins/palindrome-views'
-VIEWS = Path.home()/'.hermes/views'
+VIEWS = Path(os.environ.get('DESK_VIEWS', '~/.hermes/views')).expanduser()
 BASE = 'https://palindrome.taile4907b.ts.net:8445'
 WORDS = {'draft': 'not started', 'in_sample': 'in-sample', 'holdout': 'holdout', 'paper_forward': 'paper forward',
          'passed': 'passed', 'edge_only': 'edge, not worth leaving the index', 'failed': 'failed', 'retired': 'retired'}
-GATES = {'matched_random_null': 'Beats random timing', 'sharpe': 'Sharpe vs SPY', 'cagr': 'CAGR vs SPY', 'drawdown': 'Max drawdown',
+GATES = {'random_timing': 'Beats random timing', 'matched_random_null': 'Beats random timing (old gate)', 'sharpe': 'Sharpe vs SPY', 'cagr': 'CAGR vs SPY', 'drawdown': 'Max drawdown',
          'sessions': 'Forward sessions', 'closed_trades': 'Closed trades', 'mean_trade_excess': 'Still behaving'}
 
 
 def desk(*args):
     return subprocess.run([str(REPO/'.venv/bin/desk'), *args], capture_output=True, text=True, cwd=REPO)
+
+
+def needs_calibration(card):
+    """True when the scorecard's controls do not cover this engine: no calibration yet, the last one
+    was run on other engine code, or the last one for this engine failed (so a broken evaluator is retried daily)."""
+    last = card.get('last_calibration')
+    return not last or last.get('engine_hash') != card['engine_hash'] or not last.get('passed')
+
+
+def calibrate():
+    """Run `desk calibrate`; return None on a pass, else the error message."""
+    run = desk('calibrate')
+    print(run.stdout, end='')
+    print(run.stderr, end='', file=sys.stderr)
+    try:
+        result = json.loads(run.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        result = {}
+    if run.returncode == 0 and result.get('passed') is True:
+        return None
+    if result:
+        return (f"calibration failed (exit {run.returncode}): no-edge {pct(result.get('no_edge_pass_rate'))}, "
+                f"bunched no-edge {pct(result.get('synchronized_no_edge_pass_rate'))}, planted {pct(result.get('planted_pass_rate'), 0)}")
+    return f"calibration failed (exit {run.returncode}): {(run.stderr.strip().splitlines() or ['no output'])[-1]}"
+
+
+def scorecard():
+    score = desk('scorecard', '--json')
+    if score.returncode:
+        print(score.stderr, file=sys.stderr)
+        raise SystemExit(score.returncode)
+    return json.loads(score.stdout)
 
 
 def pct(value, digits=1):
@@ -36,11 +69,36 @@ def show(row, key):
         return '—'
     if row['name'] in ('cagr', 'drawdown'):
         return pct(value)
-    if row['name'] == 'matched_random_null':
+    if row['name'] in ('random_timing', 'matched_random_null'):
         return f'{value*100:.1f} pctile'
     if row['name'] == 'mean_trade_excess':
         return f'{value*1e4:.0f} bps'
     return str(value) if isinstance(value, int) else f'{value:.2f}'
+
+
+def regime(run):
+    """Trending vs sideways, from the run record (informational: it never decides)."""
+    r = run.get('regime')
+    if not r:
+        return []
+    side = lambda g: f"{g['trades']} trades, {g['mean_bps']:+.0f} bps a trade vs random" if g['trades'] else 'no trades'
+    rows = [['Trending markets', side(r['trending'])], ['Sideways markets', side(r['sideways'])]] if r['trades'] else []
+    if r['p_value'] is not None:
+        p = 'p < 0.001' if r['p_value'] < .001 else f"p = {r['p_value']:.3f}"  # 2,000 shuffles cannot show less than ~0.0005
+        rows.append(['Does trend strength matter?', f"rank correlation {r['rank_correlation']:+.2f}, {p} (never decides)"])
+    return rows
+
+
+def reach(goal):
+    """What the goal's test can actually see, from its current power check ('' when it has none)."""
+    power = goal['power']
+    against = {'cash': ' Measured against cash: tests when to hold, market moves included.',
+               'peers': ' Measured against the other funds: tests which fund to hold, not when.'}.get(goal.get('measured_against'), '')
+    if not power['check']:
+        return against
+    found = 'nothing up to 1,000' if power['smallest_edge_bps'] is None else f"about {power['smallest_edge_bps']:.0f}"
+    text = f" Smallest edge its test can catch: {found} bps a trade (claims {goal['claimed_edge_bps']:g})."
+    return against + text + (' Too blunt to answer that claim.' if not power['passed'] else '')
 
 
 def page(card):
@@ -58,18 +116,17 @@ def page(card):
         runs = [r for r in (goal['runs'][s] for s in ('paper_forward', 'holdout', 'in_sample')) if r]
         blocks.append({'type': 'section', 'label': f"{goal['id']} · {goal['title']}"})
         if not runs:
-            blocks.append({'type': 'text', 'md': f"{goal['hypothesis']} Not run yet."})
+            blocks.append({'type': 'text', 'md': f"{goal['hypothesis']} Not run yet.{reach(goal)}"})
             continue
         run, stats = runs[0], runs[0]['metrics']
         missed = [GATES.get(r['name'], r['name']) for r in run['gates'] if r['decides'] and not r['passed']]
         tone = {'passed': 'ok', 'failed': 'bad', 'edge_only': 'warn'}.get(goal['stage'], 'warn' if missed else 'info')
         verdict = 'trial missed its gate' if goal['status'] == 'failed_trial' else WORDS[goal['stage']]
-        years = (goal['time_to_answer'] or {}).get('years')
-        text = f"{goal['hypothesis']} Trial {goal['trials']['used']} of {goal['trials']['budget']}."
+        blocks.append({'type': 'text', 'md': goal['hypothesis']})  # the callout stays one point, under the kit's word cap
+        text = f"Trial {goal['trials']['used']} of {goal['trials']['budget']}."
         if missed and run['stage'] != 'paper_forward':
             text += f" Missed: {', '.join(missed)}."
-        if years:
-            text += f" Needs about {years:.0f} years of trades to prove its claimed edge."
+        text += reach(goal)
         blocks.append({'type': 'callout', 'tone': tone, 'title': verdict[0].upper()+verdict[1:] + (f" at {WORDS[run['stage']]}" if goal['stage'] == 'failed' else ''), 'text': text})
         rows = [[GATES[r['name']] + ('' if r['decides'] else ' (info)'), show(r, 'value'), show(r, 'required'), 'pass' if r['passed'] else 'miss']
                 for r in run['gates']+run['bars'] if r['name'] in GATES]
@@ -82,10 +139,14 @@ def page(card):
                                {'name': 'SPY', 'values': [round(p['spy'], 3) for p in points]}], 'unit': '$'})
         blocks.append({'type': 'details', 'label': f"{goal['id']} evidence", 'blocks': [{'type': 'kv', 'items': [
             ['Trades', str(stats['trades'])], ['Win rate', pct(stats['win_rate'], 0) + ' (never decides)'], ['Time invested', pct(stats['exposure'], 0)]]
-            + [[WORDS[r['stage']].capitalize()+' run', f"`{r['id']}`"] for r in runs]}]})
+            + regime(run) + [[WORDS[r['stage']].capitalize()+' run', f"`{r['id']}`"] for r in runs]}]})
     blocks.append({'type': 'details', 'label': 'Controls and data', 'blocks': [{'type': 'kv', 'items': [
         ['No-edge strategies passing', f"{pct(calibration.get('no_edge_pass_rate'))} (2-8% is healthy)"],
+        ['No-edge strategies that buy together', f"{pct(calibration.get('synchronized_no_edge_pass_rate'))} (2-8% is healthy)"],
         ['Planted 80 bps edge found', f"{pct(calibration.get('planted_pass_rate'), 0)} (80% or more)"],
+        *[[f"Measured against {'cash' if ref == 'cash' else 'the other funds'}",
+           f"no-edge {pct(r['no_edge_pass_rate'])}, together {pct(r['synchronized_no_edge_pass_rate'])}, planted {pct(r['planted_pass_rate'], 0)}"]
+          for ref, r in (calibration.get('by_reference') or {}).items()],
         ['Snapshot', f"`{(card['last_snapshot'] or '')[:12]}`"], ['Engine', f"`{card['engine_hash'][:12]}`"]]}]})
     states = ', '.join(f"{g['id']} {'trial missed' if g['status'] == 'failed_trial' else WORDS[g['stage']]}" for g in goals)
     return states, json.dumps({'blocks': blocks})
@@ -127,18 +188,27 @@ def main():
     print(run.stdout, end='')
     print(run.stderr, end='', file=sys.stderr)
     result = json.loads(run.stdout.splitlines()[-1])
-    score = desk('scorecard', '--json')
-    if score.returncode:
-        print(score.stderr, file=sys.stderr)
-        raise SystemExit(score.returncode)
-    url = publish(json.loads(score.stdout))
+    card, failed = scorecard(), None
+    if needs_calibration(card):
+        last = card['last_calibration'] or {}
+        print(f"engine {card['engine_hash'][:12]}, last calibration {(last.get('engine_hash') or 'none')[:12]} "
+              f"passed={last.get('passed')}: recalibrating", file=sys.stderr)
+        failed = calibrate()
+        card = scorecard()
+        if not failed and not card['verdicts_valid']:
+            failed = 'calibration recorded but the scorecard still marks verdicts invalid'
+    url = publish(card)
     print(url)
     if result['transitions']:
         last = {t['goal']: t['to'] for t in result['transitions']}
         notify('Paper desk', '; '.join(f'{g}: {WORDS[to]}' for g, to in last.items()), url)
-    if run.returncode and run.returncode != 3:
-        notify('Paper desk error', '; '.join(f"{e['goal'] or 'data'}: {e['message']}" for e in result['errors'])[:400], url)
-    return run.returncode
+    errors = [f"{e['goal'] or 'data'}: {e['message']}" for e in result['errors']] if run.returncode and run.returncode != 3 else []
+    if failed:
+        print(f'desk-daily: {failed}', file=sys.stderr)
+        errors.append(f'controls: {failed}')
+    if errors:
+        notify('Paper desk error', '; '.join(errors)[:400], url)
+    return run.returncode or (1 if failed else 0)
 
 
 if __name__ == '__main__':

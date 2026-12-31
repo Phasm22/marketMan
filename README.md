@@ -11,6 +11,7 @@ Design: [docs/desk/SPEC.md](docs/desk/SPEC.md). The 2025 signal generator lives 
 pip install -e ".[dev]"
 pytest
 desk snapshot take && desk calibrate
+desk snapshot take --symbols XLU EWJ   # stage extra symbols for a goal not yet written (adds to the goals' set)
 desk goal run G-002
 desk status
 desk-quant brief G-004   # what the quant seat would see next (in-sample results only)

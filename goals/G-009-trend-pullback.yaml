@@ -1,0 +1,19 @@
+# TJ's idea, 2026-12-29: "the trend pullback strategy is widely considered the most common baseline setup because it
+# pairs clear risk management with favorable reward-to-risk ratios", and whether it works depends on trending vs sideways
+# markets, which must be quantified. Every run records the informational regime measurement (desk/evaluate.py regime()).
+# Claimed edge: 60 bps per trade, net. Not derived from published evidence: it is the smallest per-trade edge the power
+# gate says the 2022-2026 holdout can resolve with this rule's measured trade rate (dry run 2026-12-30: ~530 trades
+# needed at 60 bps, ~730 expected). So the hypothesis under test is "this setup earns at least 60 bps a trade"; a smaller
+# real edge cannot be told apart from none in the time we have, and that is itself the answer.
+id: G-009
+title: Trend pullback on 38 ETFs
+hypothesis: Buying pullbacks to the 20-50 day zone inside an established uptrend, with a 3 ATR trailing exit, earns at least 60 bps a trade above random timing after costs, and is worth leaving SPY.
+strategy: strategies/G-009-trend-pullback.yaml
+claimed_edge_bps: 60
+measured_against: cash  # the claim is when to hold each fund (trend pullbacks), market moves included (TJ 2026-12-30)
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 3  # 10 until 2026-12-30; lowered to 3 (TJ) with the common-shift gate: a 98.3% first-stage bar instead of 99.5%

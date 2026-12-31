@@ -11,8 +11,12 @@ import pandas as pd
 from pydantic import Field, model_validator
 import yaml
 
-from . import data, evaluate, strategy
+from . import data, engine, evaluate, strategy
 from .common import ROOT, append, canonical, digest, lock, state
+
+
+class PowerGateRejected(ValueError):
+    """A draft goal that the power gate blocks. Expected, and on the ledger: `desk daily` skips it rather than failing."""
 
 
 class Windows(strategy.Strict):
@@ -31,7 +35,11 @@ class Goal(strategy.Strict):
     title: str = Field(min_length=1)
     hypothesis: str = Field(min_length=1)
     strategy: str = Field(min_length=1)
-    claimed_edge_bps: float = Field(gt=0)
+    claimed_edge_bps: float  # a claim: zero and negative values load, and the power gate rejects and records them
+    # What each trade is measured against, declared from the claim and frozen with it (evaluate.Book): cash for claims
+    # about when to hold (market timing included), peers for claims about which fund. Runs before 2026-12-30 had none
+    # and are read as cash: the matched null they used compared timing inside each fund.
+    measured_against: Literal['cash', 'peers'] = 'cash'
     idle: Literal['cash', 'benchmark'] = 'benchmark'
     cost_bps: float = Field(default=5, ge=5, lt=10000)
     windows: Windows
@@ -39,6 +47,8 @@ class Goal(strategy.Strict):
     giveup: float = Field(default=0, ge=0)
     dd_ratio: float = Field(default=1.1, gt=0)
     sibling: str | None = Field(default=None, pattern=r'^G-[A-Za-z0-9_-]+$')
+    # Adopted before the power gate existed: skips the draft gate, is flagged UNDERPOWERED. Not part of config().
+    grandfathered: bool = False
 
     @model_validator(mode='after')
     def no_self_sibling(self):
@@ -69,7 +79,10 @@ def load_all(directory=None, errors=None):
 
 
 def config(goal):
-    return goal.model_dump(mode='json')
+    # `grandfathered` stays out so goal_config, run keys and old replays are unchanged by its arrival. So does
+    # `measured_against` when it is cash, which is what every run before it meant; only peers is written.
+    exclude = {'grandfathered'} | ({'measured_against'} if goal.measured_against == 'cash' else set())
+    return goal.model_dump(mode='json', exclude=exclude)
 
 
 def engine_hash():
@@ -127,8 +140,13 @@ def validate_fixed(goal, records):
     first = next((r for r in records if r['type'] == 'run'), None)
     if first:
         original = first['goal_config']
-        for key in ('trial_budget', 'windows', 'cost_bps', 'idle', 'claimed_edge_bps', 'giveup', 'dd_ratio', 'sibling'):
-            if original[key] != config(goal)[key]:
+        for key in ('trial_budget', 'windows', 'cost_bps', 'idle', 'claimed_edge_bps', 'giveup', 'dd_ratio', 'sibling', 'measured_against'):
+            # A budget may shrink: trials already spent were tested at a stricter bar, so the family's lucky-pass
+            # chance (the sum of the bars' alphas) stays under 5%. It may never grow.
+            now, then = config(goal).get(key, 'cash'), original.get(key, 'cash')  # 'cash' only fills measured_against
+            if key == 'trial_budget' and now < then:
+                continue
+            if then != now:
                 raise ValueError(f'{goal.id}: {key} is frozen after the first run')
 
 
@@ -141,7 +159,7 @@ def holdouts(records):
 
 
 def selected(goal, records):
-    active = [r for r in records if r['type'] != 'retire']
+    active = [r for r in records if r['type'] not in ('retire', 'power_check')]
     last = active[-1] if active else {}
     if last.get('type') in ('run', 'reuse') and (last.get('forward_start') or last.get('stage') == 'holdout' or last.get('next_stage') == 'holdout'):
         return strategy.Strategy.model_validate(last['strategy'])
@@ -151,6 +169,7 @@ def selected(goal, records):
 
 def current(goal, records=None):
     records = history(goal.id) if records is None else records
+    records = [r for r in records if r['type'] != 'power_check']  # a check is not a lifecycle event
     if not records:
         return 'draft', 'open'
     last = records[-1]
@@ -170,7 +189,11 @@ def iterate(goal, path):
             raise ValueError(f'{goal.id}: strategy is frozen at {stage}')
         if len(trials(records)) >= goal.trial_budget:
             raise ValueError(f'{goal.id}: trial budget spent')
+        if not goal.grandfathered and not any(r['type'] == 'run' for r in records):
+            raise ValueError(f'{goal.id}: draft goals pass the power gate (desk goal run) before they iterate')
         spec = strategy.load(ROOT/path)
+        if not goal.grandfathered:  # a version that cannot detect the claimed edge is refused before it is registered
+            _require_power(goal, spec, data.latest(), records)
         record({'type': 'iterate', 'goal': goal.id, 'strategy_path': str(path), 'strategy_id': spec.id})
 
 
@@ -244,6 +267,73 @@ def calibrated():
     return any(r['payload']['type'] == 'calibration' and r['payload']['engine_hash'] == engine_hash() for r in ledger())
 
 
+def power_key(goal, spec, snapshot_id):
+    """A recorded pass qualifies only a run with the same goal, strategy, snapshot, engine, claimed edge and budget."""
+    return {'goal': goal.id, 'strategy_id': spec.id, 'snapshot_id': snapshot_id, 'engine_hash': engine_hash(),
+            'claimed_edge_bps': goal.claimed_edge_bps, 'trial_budget': goal.trial_budget, 'measured_against': goal.measured_against,
+            'goal_windows': config(goal)['windows']}  # the dry run and holdout projection depend on them
+
+
+def dry_run(goal, spec, snapshot_id):
+    """In-sample dry run as assess() does it (cash book). Prices after the in-sample window are cut away before the
+    panel is built; the holdout contributes only its session count, from the snapshot's calendar."""
+    snapshot = data.load(snapshot_id)
+    first, last = (str(d) for d in goal.windows.in_sample)
+    try:
+        cut = {'symbols': {s: {k: [x for x in snapshot['symbols'][s][k] if x[0] <= last] for k in ('bars', 'dividends', 'splits')}
+                           for s in {*spec.symbols, 'SPY', '^IRX'}}}
+        days = set.intersection(*[{b[0] for b in snapshot['symbols'][s]['bars']} for s in [*spec.symbols, 'SPY']])
+    except KeyError as exc:
+        raise data.DataMissing(f'snapshot lacks symbol {exc}') from exc
+    panel = data.panel(cut, spec.symbols, first, last)
+    low, high = (str(d) for d in goal.windows.holdout)
+    return panel, engine.run(panel, spec, goal.cost_bps, 'cash').trades, sum(low <= d <= high for d in days)
+
+
+def _power_check(goal, spec, snapshot_id):
+    key = power_key(goal, spec, snapshot_id)
+    check_id = 'P-' + digest(key)[:12]
+    existing = next((r for r in history(goal.id) if r['type'] == 'power_check' and r['id'] == check_id), None)
+    if existing:  # same inputs, same answer: one record per attempt
+        return existing
+    # A failure stands across nightly snapshots: the dry run reads only the fixed in-sample window and the holdout's
+    # session count, so a new day of bars cannot change it. Reuse it instead of writing the same failure every night.
+    # A pass is never reused across snapshots: a run still needs a check on its own snapshot.
+    same = {k: v for k, v in key.items() if k != 'snapshot_id'}
+    failed = next((r for r in reversed(history(goal.id)) if r['type'] == 'power_check' and not r['passed']
+                   and {k: r.get(k) for k in same} == same), None)
+    if failed:
+        return failed
+    # A nonpositive edge is rejected before any computation, the dry run included.
+    if goal.claimed_edge_bps <= 0:
+        counts = dict.fromkeys(('trades_in_sample', 'in_sample_sessions', 'holdout_sessions'))
+        gate = evaluate.rejected_power(goal.claimed_edge_bps, goal.trial_budget, f'claimed edge must be positive (got {goal.claimed_edge_bps} bps)')
+    else:
+        panel, trades, holdout_sessions = dry_run(goal, spec, snapshot_id)
+        counts = {'trades_in_sample': len(trades), 'in_sample_sessions': len(panel.dates), 'holdout_sessions': holdout_sessions}
+        # Seeded without the snapshot: the same in-sample prices give the same answer night after night.
+        seed = int(digest({k: v for k, v in key.items() if k != 'snapshot_id'})[:16], 16)
+        gate = (evaluate.power(panel, trades, goal.claimed_edge_bps, goal.trial_budget, holdout_sessions, seed, against=goal.measured_against)
+                if trades else evaluate.rejected_power(goal.claimed_edge_bps, goal.trial_budget, 'the dry run made no trades'))
+    return record({'type': 'power_check', 'id': check_id, **key, 'informational': goal.grandfathered, **counts, **gate})
+
+
+def power_check(goal, snapshot_id=None):
+    """Record (once per distinct inputs) the power check of the goal's selected strategy. Informational for grandfathered goals."""
+    with lock(goal.id):
+        return _power_check(goal, selected(goal, history(goal.id)), snapshot_id or data.latest())
+
+
+def _require_power(goal, spec, snapshot_id, records):
+    lowered = [r['claimed_edge_bps'] for r in records if r['type'] == 'power_check' and not r['passed'] and r['claimed_edge_bps'] < goal.claimed_edge_bps]
+    if lowered:
+        raise PowerGateRejected(f'{goal.id}: claimed_edge_bps {goal.claimed_edge_bps} was raised after a failed power check at {min(lowered)}; '
+                         'run a new check at the same edge or stay in draft')
+    check = _power_check(goal, spec, snapshot_id)
+    if not check['passed']:
+        raise PowerGateRejected(f"{goal.id}: power check {check['id']} failed: {check['reason']}; windows {canonical(check['windows']).decode()}")
+
+
 def run_goal(goal, snapshot_id=None, _locked=False):
     if not _locked:
         with lock(goal.id):
@@ -266,6 +356,8 @@ def run_goal(goal, snapshot_id=None, _locked=False):
     if stage == 'holdout' and spec.id not in holdouts(records) and len(holdouts(records)) >= 3:
         raise ValueError(f'{goal.id}: holdout look budget spent (3)')
     snapshot_id = snapshot_id or data.latest()
+    if not goal.grandfathered and stage == 'in_sample' and spec.id not in trials(records):
+        _require_power(goal, spec, snapshot_id, records)  # every new trial, not only the first
     previous = next((r for r in reversed(records) if r['type'] in ('run', 'reuse')), None)
     forward_start = previous.get('forward_start') if stage == 'paper_forward' else None
     if stage == 'paper_forward' and previous['stage'] == 'holdout':
@@ -281,7 +373,8 @@ def run_goal(goal, snapshot_id=None, _locked=False):
         if stage == 'paper_forward':
             from .forward import check_book
             check_book(existing)
-        if records[-1].get('id', records[-1].get('run_id')) != existing['id']:
+        last = [r for r in records if r['type'] != 'power_check'][-1]
+        if last.get('id', last.get('run_id')) != existing['id']:
             record({'type': 'reuse', 'goal': goal.id, 'run_id': existing['id'],
                     **{k: existing[k] for k in ('stage', 'next_stage', 'status', 'strategy', 'strategy_id', 'forward_start')}})
         return existing

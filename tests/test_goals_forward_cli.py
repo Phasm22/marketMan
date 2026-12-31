@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from desk import cli, data, evaluate, forward, goals, report, strategy
 from desk.common import canonical, digest, state
 from conftest import synthetic
+from power_helpers import full, goal  # noqa: F401  (goal: grandfathered override of the conftest fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +31,7 @@ def passing_null(monkeypatch):
 
 def write_goal(directory, goal):
     directory.mkdir(exist_ok=True)
-    (directory/f'{goal.id}.yaml').write_text(yaml.safe_dump(goals.config(goal)))
+    (directory/f'{goal.id}.yaml').write_text(yaml.safe_dump(full(goal)))
 
 
 def change_strategy(goal, name):
@@ -59,7 +60,7 @@ def test_ledger_chain_tamper_and_truncation():
 def test_strict_goal_schema(goal):
     for values in ({'stage': 'holdout'}, {'status': 'passed'}, {'cost_bps': 4}, {'trial_budget': 21}):
         with pytest.raises(ValidationError):
-            goals.Goal.model_validate({**goals.config(goal), **values})
+            goals.Goal.model_validate({**full(goal), **values})
 
 
 def test_budget_failed_trial_and_fixed_fields(goal, snapshot, monkeypatch):
@@ -74,7 +75,7 @@ def test_budget_failed_trial_and_fixed_fields(goal, snapshot, monkeypatch):
     assert goals.run_goal(goal, data.save(revised))['id'] != first['id']
     assert len(goals.trials(goals.history(goal.id))) == 1
     for field, value in [('trial_budget', 3), ('cost_bps', 10), ('idle', 'benchmark'), ('claimed_edge_bps', 25)]:
-        changed = goals.Goal.model_validate({**goals.config(goal), field: value})
+        changed = goals.Goal.model_validate({**full(goal), field: value})
         with pytest.raises(ValueError, match='frozen'):
             goals.run_goal(changed, identity)
     goals.iterate(goal, change_strategy(goal, 'second'))
@@ -86,7 +87,7 @@ def test_budget_failed_trial_and_fixed_fields(goal, snapshot, monkeypatch):
 
 
 def test_holdout_look_cap_and_frozen_strategy(goal, snapshot, monkeypatch, passing_null):
-    goal = goals.Goal.model_validate({**goals.config(goal), 'trial_budget': 10})
+    goal = goals.Goal.model_validate({**full(goal), 'trial_budget': 10})
     identity = data.save(snapshot)
     for i in range(3):
         if i:
@@ -250,7 +251,7 @@ def test_hindsight_cannot_pass_question_two(panel, goal, spec, passing_null):
 def test_parallel_equals_serial(goal, snapshot, tmp_path, monkeypatch):
     directory = tmp_path/'goals'
     write_goal(directory, goal)
-    other = goals.Goal.model_validate({**goals.config(goal), 'id': 'G-other'})
+    other = goals.Goal.model_validate({**full(goal), 'id': 'G-other'})
     write_goal(directory, other)
     results = []
     for jobs in (1, 2):
@@ -267,7 +268,7 @@ def test_parallel_equals_serial(goal, snapshot, tmp_path, monkeypatch):
 def test_one_goal_error_does_not_stop_others(goal, snapshot, tmp_path, monkeypatch):
     directory = tmp_path/'goals'
     write_goal(directory, goal)
-    write_goal(directory, goals.Goal.model_validate({**goals.config(goal), 'id': 'G-other'}))
+    write_goal(directory, goals.Goal.model_validate({**full(goal), 'id': 'G-other'}))
     original = goals.run_goal
     def fail_one(g, *a, **kw):
         if g.id == goal.id:
@@ -307,6 +308,26 @@ def test_missing_data_exit_3(monkeypatch, capsys, tmp_path):
     assert 'missing completed bar' in capsys.readouterr().err
 
 
+def test_snapshot_take_extra_symbols_only_add(goal, tmp_path, monkeypatch, capsys):
+    directory = tmp_path/'goals'
+    write_goal(directory, goal)
+    requested = []
+    def fake(symbols):
+        requested.append(set(symbols))
+        return synthetic(T=50, symbols=tuple(sorted(set(symbols))))
+    monkeypatch.setattr(data, 'fetch', fake)
+    assert cli.main(['--goals-dir', str(directory), 'snapshot', 'take']) == 0
+    assert cli.main(['--goals-dir', str(directory), 'snapshot', 'take', '--symbols', 'XLU', 'EWJ', 'AAA']) == 0
+    assert requested == [{'SPY', 'AAA'}, {'SPY', 'AAA', 'XLU', 'EWJ'}]
+    identity = json.loads(capsys.readouterr().out.splitlines()[-1])['snapshot']
+    assert {'XLU', 'EWJ', 'AAA', 'SPY'} <= set(data.load(identity)['symbols'])
+    assert not any(r['payload'].get('type') == 'run' for r in goals.ledger())
+    with pytest.raises(SystemExit):
+        cli.main(['snapshot', 'take', '--symbols'])
+    assert cli.main(['--goals-dir', str(directory), 'snapshot', 'take', '--symbols', 'bad symbol']) == 1
+    assert len(requested) == 2
+
+
 def test_last_ledger_line_is_checked():
     goals.record({'type': 'event', 'value': 1})
     path = state()/'ledger.jsonl'
@@ -337,7 +358,7 @@ def test_invalid_goal_is_isolated(goal, snapshot, tmp_path, passing_null):
 def test_invalid_strategy_is_isolated(goal, snapshot, tmp_path, passing_null):
     directory = tmp_path/'goals'
     write_goal(directory, goal)
-    broken = goals.Goal.model_validate({**goals.config(goal), 'id': 'G-broken', 'strategy': 'nonexistent.yaml'})
+    broken = goals.Goal.model_validate({**full(goal), 'id': 'G-broken', 'strategy': 'nonexistent.yaml'})
     write_goal(directory, broken)
     summary = forward.daily(directory, snapshot_id=data.save(snapshot))
     assert len(summary['errors']) == 1
@@ -348,8 +369,8 @@ def test_invalid_strategy_is_isolated(goal, snapshot, tmp_path, passing_null):
 def test_sibling_dependencies_equal_in_processes(goal, snapshot, tmp_path, monkeypatch):
     directory = tmp_path/'goals'
     # The child sorts before its parent to exercise dependency scheduling.
-    parent = goals.Goal.model_validate({**goals.config(goal), 'id': 'G-Zparent'})
-    child = goals.Goal.model_validate({**goals.config(goal), 'id': 'G-Achild', 'sibling': parent.id})
+    parent = goals.Goal.model_validate({**full(goal), 'id': 'G-Zparent'})
+    child = goals.Goal.model_validate({**full(goal), 'id': 'G-Achild', 'sibling': parent.id})
     write_goal(directory, child)
     write_goal(directory, parent)
     outputs = []
@@ -388,13 +409,13 @@ def test_daily_missing_fetch_has_json_summary(monkeypatch, tmp_path, capsys):
     assert cli.main(['daily', '--goals-dir', str(tmp_path)]) == 3
     output = capsys.readouterr()
     summary = json.loads(output.out)
-    assert summary == {'snapshot': None, 'session': None, 'goals': 0, 'transitions': [], 'errors': [{'goal': None, 'code': 3, 'message': 'offline'}]}
+    assert summary == {'snapshot': None, 'session': None, 'goals': 0, 'transitions': [], 'errors': [{'goal': None, 'code': 3, 'message': 'offline'}], 'skipped': []}
     assert 'offline' in output.err
 
 
 def test_reusing_strategy_does_not_spend_a_trial_or_loop(goal, snapshot, monkeypatch):
     monkeypatch.setattr(evaluate, 'null', lambda *a, **kw: {'percentile': .1, 'count': 800, 'reason': None})
-    goal = goals.Goal.model_validate({**goals.config(goal), 'trial_budget': 3})
+    goal = goals.Goal.model_validate({**full(goal), 'trial_budget': 3})
     identity = data.save(snapshot)
     original = goals.run_goal(goal, identity)
     goals.iterate(goal, change_strategy(goal, 'another'))

@@ -4,11 +4,15 @@ fixed evaluator you cannot change decides whether it counts.
 
 ## How a version is judged
 
-- In-sample (2005-01-03 to 2021-12-31): the deciding gate is `matched_random_null`. The desk takes your exact
-  trades, keeps their count and holding times, and places them at random dates 4,000 times. Your version must beat
-  more than `1 - 0.05 / trial_budget` of those clones (99.5% with a budget of 10). Sharpe, CAGR and drawdown against
-  SPY are shown in-sample but do not decide there.
-- Holdout (2022-01-03 to 2026-12-24), one look, only after an in-sample pass: it must beat 95% of random clones AND
+- In-sample (2005-01-03 to 2021-12-31): the deciding gate is `random_timing`. Each trade is scored by its return
+  after costs minus what the other symbols in your universe did over the same days (one symbol: minus cash). The desk
+  then moves your whole schedule by one offset, every symbol together, to every possible start at least 63 sessions
+  away, and your version must beat more than `1 - 0.05 / trial_budget` of those shifted copies (98.3% with a budget of
+  3). Sharpe, CAGR and drawdown against SPY are shown in-sample but do not decide there.
+- Before a version is accepted, the desk simulates whether its test could detect the goal's claimed edge at all
+  (80% of the time, in-sample and at holdout length). A version that cannot is refused with the smallest edge its test
+  can see; trading more, less bunched, or across more symbols is what raises that power.
+- Holdout (2022-01-03 to 2026-12-24), one look, only after an in-sample pass: it must beat 95% of shifted copies AND
   match or beat SPY buy-and-hold on Sharpe and CAGR, with max drawdown no worse than 1.1x SPY's. If it passes, 60+
   sessions of paper trading forward decide. If it fails you may try a new version, but a goal gets three holdout
   looks in total, and you are told only that a look failed, never its numbers.

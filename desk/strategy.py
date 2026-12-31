@@ -5,7 +5,7 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 import yaml
 
 from .common import digest
@@ -40,12 +40,40 @@ class Exits(Strict):
         return self
 
 
+class Rotation(Strict):
+    """Cross-sectional top-N rotation: rank the universe by trailing return at each rebalance close."""
+    lookback: int = Field(ge=1)
+    top: int = Field(ge=1)
+    rebalance_days: int = Field(ge=1)
+    floor: float = 0.0
+
+
 class Strategy(Strict):
     name: str = Field(min_length=1)
     universe: list[Symbol] = Field(min_length=1)
-    indicators: dict[str, Indicator]
-    entry: str
-    exits: Exits
+    indicators: dict[str, Indicator] = Field(default_factory=dict)
+    entry: str | None = None
+    exits: Exits | None = None
+    rotation: Rotation | None = None
+
+    @model_serializer(mode='wrap')
+    def _omit_absent(self, handler):
+        # Legacy strategies must dump (and so hash and replay) exactly as before rotation existed.
+        data = handler(self)
+        for key in ('entry', 'exits', 'rotation'):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
+    @model_validator(mode='before')
+    @classmethod
+    def keys_absent_with_rotation(cls, values):
+        # `entry: null` / `exits: null` are not "omitted": with rotation the keys themselves must be absent.
+        if isinstance(values, dict) and values.get('rotation') is not None:
+            present = [k for k in ('entry', 'exits') if k in values]
+            if present:
+                raise ValueError(f'rotation replaces entry and exits: omit the key(s) {present}, even as null')
+        return values
 
     @model_validator(mode='after')
     def valid(self):
@@ -54,8 +82,16 @@ class Strategy(Strict):
         names = set(self.indicators) | {'open', 'high', 'low', 'close', 'volume'}
         if any(not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', n) or n in {'open', 'high', 'low', 'close', 'volume', 'and', 'or', 'not'} for n in self.indicators):
             raise ValueError('invalid or reserved indicator name')
-        parse(self.entry, names)
-        if self.exits.signal:
+        if self.rotation is not None:
+            if self.entry is not None or self.exits is not None:
+                raise ValueError('rotation replaces entry and exits: omit them')
+            if len(self.universe) <= self.rotation.top:
+                raise ValueError('rotation universe must have more than top symbols')
+        elif self.entry is None or self.exits is None:
+            raise ValueError('entry and exits are required without rotation')
+        if self.entry is not None:
+            parse(self.entry, names)
+        if self.exits is not None and self.exits.signal:
             parse(self.exits.signal, names)
         for item in self.indicators.values():
             arguments(item)
@@ -204,6 +240,14 @@ def indicator(df, spec):
     if fn == 'ret':
         return x / x.shift(n) - 1
     return (x - x.rolling(n).mean()) / x.rolling(n).std(ddof=0)
+
+
+def trailing_return(df, lookback):
+    """`ret(lookback)` of the as-of close, exactly as `signals` evaluates the `ret` indicator (NaN before `lookback` sessions)."""
+    scale = df['asof_factor'].to_numpy() if 'asof_factor' in df else np.ones(len(df))
+    causal = df.copy()
+    causal['close'] = df.get('raw_close', df['close']).to_numpy() / scale
+    return indicator(causal, Indicator(fn='ret', args=[int(lookback)])).to_numpy()
 
 
 def signals(df, strategy):

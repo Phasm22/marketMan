@@ -1,0 +1,21 @@
+# Claimed edge: 40 bps per trade, net of costs. This is the spec's working number (docs/desk/SPEC-power.md section 3;
+# open question 2 for TJ), not a figure derived here. Evidence published before the 2022 holdout:
+#   Jegadeesh & Titman (1993), momentum of ~1%/month gross for 6-12 month formation portfolios;
+#   Moskowitz, Ooi & Pedersen (2012, JFE), time-series momentum across asset classes;
+#   Faber (2007), relative strength in tactical asset allocation;
+#   Antonacci (2014), dual momentum, which the rotation's floor encodes.
+# Those are gross, pre-decay, longer-hold estimates; post-publication decay and 5 bps/side costs argue for claiming well
+# under them. The power gate turns the claim into a trade-count requirement at draft, and G-005 does not run unless it
+# passes (docs/desk/SPEC-power.md section 1).
+id: G-005
+title: Cross-sectional ETF momentum rotation
+hypothesis: Liquid ETFs ranked by trailing return keep winning over the following weeks; rotating an equal-sleeve book into the top three captures enough of that premium to beat the other funds over the same days, at random timing, after costs and to be worth leaving SPY.
+strategy: strategies/G-005-momentum.yaml
+claimed_edge_bps: 40
+measured_against: peers  # the claim is which funds (rank by trailing return), so the swing all funds share comes out (TJ 2026-12-30)
+idle: benchmark
+cost_bps: 5
+windows:
+  in_sample: [2005-01-03, 2021-12-31]
+  holdout: [2022-01-03, 2026-12-24]
+trial_budget: 3  # 10 until 2026-12-30; lowered to 3 (TJ) with the common-shift gate: a 98.3% first-stage bar instead of 99.5%

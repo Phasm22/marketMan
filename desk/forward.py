@@ -47,7 +47,7 @@ def check_book(payload):
 
 def _advance(item):
     goal, snapshot_id = item
-    transitions, errors = [], []
+    transitions, errors, skipped = [], [], []
     try:
         with lock(goal.id):
             for _ in range(3):
@@ -66,9 +66,12 @@ def _advance(item):
                     transitions.append({'goal': goal.id, 'from': before, 'to': after, 'run': payload['id']})
                 if after == before or payload['status'] == 'failed_trial':
                     break
+    except goals.PowerGateRejected as exc:
+        # Expected for a draft goal that is underpowered: the check is on the ledger, the goal stays in draft, nothing failed.
+        skipped.append({'goal': goal.id, 'message': str(exc)})
     except Exception as exc:
         errors.append({'goal': goal.id, 'message': str(exc), 'code': 3 if isinstance(exc, data.DataMissing) else 1})
-    return transitions, errors
+    return transitions, errors, skipped
 
 
 def daily(directory=None, jobs=1, snapshot_id=None):
@@ -84,7 +87,7 @@ def daily(directory=None, jobs=1, snapshot_id=None):
             eligible.append(goal)
         except Exception as exc:
             errors.append({'goal': goal.id, 'message': str(exc), 'code': 1})
-    summary = {'snapshot': snapshot_id, 'session': None, 'goals': count, 'transitions': [], 'errors': errors}
+    summary = {'snapshot': snapshot_id, 'session': None, 'goals': count, 'transitions': [], 'errors': errors, 'skipped': []}
     try:
         previous = data.load(data.latest()) if list((state()/'snapshots').glob('*.json.gz')) else None
         snapshot_id = snapshot_id or data.save(data.fetch(symbols))
@@ -105,8 +108,9 @@ def daily(directory=None, jobs=1, snapshot_id=None):
                 break
             items = [(g, snapshot_id) for g in ready]
             results = list(executor.map(_advance, items)) if executor else [_advance(i) for i in items]
-            for transitions, failures in results:
+            for transitions, failures, skips in results:
                 summary['transitions'].extend(transitions)
+                summary['skipped'].extend(skips)
                 errors.extend(failures)
             for goal in ready:
                 del remaining[goal.id]
