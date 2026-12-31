@@ -123,7 +123,10 @@ def test_a_pre_change_run_payload_is_reproduced_byte_for_byte(monkeypatch):
     """tests/data/legacy-replay-baseline.canonical.json is canonical(run payload) from the engine before rotation and the
     power gate (dev f22cb60). Recomputed here with the current code through the same compute/finish path replay() uses.
     The engine hash is pinned to the baseline's because the record id, key and null seed derive from it; replay()'s own
-    refusal of a different engine is untouched (and tested in test_goals_forward_cli)."""
+    refusal of a different engine is untouched (and tested in test_goals_forward_cli).
+
+    2026-12-30: the deciding gate changed on purpose (common-shift null, excess against the other funds), so the gate's
+    outputs are left out; every byte of the book itself (trades, equity, metrics, bars) is still the old engine's."""
     saved_bytes = (Path(__file__).parent/'data'/'legacy-replay-baseline.canonical.json').read_bytes()
     saved = json.loads(saved_bytes)
     snapshot = synthetic(T=60, symbols=('AAA', 'BBB', 'SPY'), seed=777, volatility=.006)
@@ -134,9 +137,11 @@ def test_a_pre_change_run_payload_is_reproduced_byte_for_byte(monkeypatch):
     assert spec.id == saved['strategy_id'] and goals.config(goal) == saved['goal_config']
     monkeypatch.setattr(goals, 'engine_hash', lambda: saved['engine_hash'])
     payload = goals.finish(goals.compute(goal, spec, identity, saved['stage'], saved['forward_start'], saved['reference'], saved['sibling_reference']), goal, [])
-    # `regime` (2026-12-30) is a new informational key that never decides; every byte the old engine wrote is unchanged.
+    # `regime` (2026-12-30) is a new informational key that never decides.
     assert payload.pop('regime')['decides'] is False
-    assert canonical(payload) == saved_bytes
+    gate = ('null', 'gates', 'time_to_answer', 'excess_mean', 'excess_sd', 'next_stage', 'status')
+    assert payload['gates'][0]['name'] == 'random_timing' and saved['gates'][0]['name'] == 'matched_random_null'
+    assert canonical({k: v for k, v in payload.items() if k not in gate}) == canonical({k: v for k, v in saved.items() if k not in gate})
 
 
 @pytest.mark.parametrize('idle', ['cash', 'benchmark'])
@@ -256,7 +261,7 @@ def test_rotation_run_replays_byte_for_byte(goal, rsnap, tmp_path, idle):
 def test_the_gate_dry_runs_a_rotation(fresh, rsnap, tmp_path):
     rotating = rotation_goal(fresh, tmp_path, rotation_spec(), claimed_edge_bps=300)
     check = goals.power_check(rotating, data.save(rsnap))
-    assert check['trades_closed'] > 0 and check['windows']['in_sample']['sd_bps'] > 0
+    assert check['trades_in_sample'] > 0 and check['windows']['in_sample']['power'] is not None
 
 
 # --- the staged files ------------------------------------------------------------------------------------------
@@ -267,7 +272,7 @@ def test_g005_and_the_staged_breadth_goal():
     assert len(spec.symbols) == len(set(spec.symbols)) == 24 and not any(s.hindsight for s in spec.universe)
     assert not {'XLC', 'DBC', 'USO', 'SLV', 'HYG', 'UUP'} & set(spec.symbols)
     goal = next(g for g in goals.load_all() if g.id == 'G-005')
-    assert (goal.claimed_edge_bps, goal.trial_budget, goal.strategy, goal.grandfathered) == (40, 10, 'strategies/G-005-momentum.yaml', False)
+    assert (goal.claimed_edge_bps, goal.trial_budget, goal.strategy, goal.grandfathered) == (40, 3, 'strategies/G-005-momentum.yaml', False)
     assert [str(d) for d in goal.windows.in_sample] == ['2005-01-03', '2021-12-31']
     assert [str(d) for d in goal.windows.holdout] == ['2022-01-03', '2026-12-24']
     # G-006 is staged outside goals/, so nothing loads or runs it.

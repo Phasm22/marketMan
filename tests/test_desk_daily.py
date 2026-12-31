@@ -100,3 +100,13 @@ def test_regime_rows_survive_a_filter_that_leaves_one_side_empty(runner):
     assert [v for _, v in runner.regime({'regime': only})] == [
         '3 trades, +44 bps a trade vs random', 'no trades', 'rank correlation +0.09, p = 0.016 (never decides)']
     assert runner.regime({'regime': none}) == runner.regime({}) == []
+
+
+def test_the_card_says_what_a_test_can_see(runner):
+    card = lambda passed, smallest: {'claimed_edge_bps': 60, 'power': {'check': 'P-1', 'passed': passed, 'smallest_edge_bps': smallest}}
+    assert runner.reach(card(True, 60.)) == ' Smallest edge its test can catch: about 60 bps a trade (claims 60).'
+    assert runner.reach(card(False, 130.)).endswith('(claims 60). Too blunt to answer that claim.')
+    assert 'nothing up to 1,000' in runner.reach(card(False, None))
+    assert runner.reach({'claimed_edge_bps': 60, 'power': {'check': None}}) == ''
+    assert runner.reach({**card(False, 130.), 'measured_against': 'cash'}).startswith(' Measured against cash: tests when to hold')
+    assert runner.reach({'claimed_edge_bps': 60, 'measured_against': 'peers', 'power': {'check': None}}).startswith(' Measured against the other funds')

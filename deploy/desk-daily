@@ -19,7 +19,7 @@ VIEWS = Path(os.environ.get('DESK_VIEWS', '~/.hermes/views')).expanduser()
 BASE = 'https://palindrome.taile4907b.ts.net:8445'
 WORDS = {'draft': 'not started', 'in_sample': 'in-sample', 'holdout': 'holdout', 'paper_forward': 'paper forward',
          'passed': 'passed', 'edge_only': 'edge, not worth leaving the index', 'failed': 'failed', 'retired': 'retired'}
-GATES = {'matched_random_null': 'Beats random timing', 'sharpe': 'Sharpe vs SPY', 'cagr': 'CAGR vs SPY', 'drawdown': 'Max drawdown',
+GATES = {'random_timing': 'Beats random timing', 'matched_random_null': 'Beats random timing (old gate)', 'sharpe': 'Sharpe vs SPY', 'cagr': 'CAGR vs SPY', 'drawdown': 'Max drawdown',
          'sessions': 'Forward sessions', 'closed_trades': 'Closed trades', 'mean_trade_excess': 'Still behaving'}
 
 
@@ -47,7 +47,7 @@ def calibrate():
         return None
     if result:
         return (f"calibration failed (exit {run.returncode}): no-edge {pct(result.get('no_edge_pass_rate'))}, "
-                f"planted {pct(result.get('planted_pass_rate'), 0)}")
+                f"bunched no-edge {pct(result.get('synchronized_no_edge_pass_rate'))}, planted {pct(result.get('planted_pass_rate'), 0)}")
     return f"calibration failed (exit {run.returncode}): {(run.stderr.strip().splitlines() or ['no output'])[-1]}"
 
 
@@ -69,7 +69,7 @@ def show(row, key):
         return '—'
     if row['name'] in ('cagr', 'drawdown'):
         return pct(value)
-    if row['name'] == 'matched_random_null':
+    if row['name'] in ('random_timing', 'matched_random_null'):
         return f'{value*100:.1f} pctile'
     if row['name'] == 'mean_trade_excess':
         return f'{value*1e4:.0f} bps'
@@ -89,6 +89,18 @@ def regime(run):
     return rows
 
 
+def reach(goal):
+    """What the goal's test can actually see, from its current power check ('' when it has none)."""
+    power = goal['power']
+    against = {'cash': ' Measured against cash: tests when to hold, market moves included.',
+               'peers': ' Measured against the other funds: tests which fund to hold, not when.'}.get(goal.get('measured_against'), '')
+    if not power['check']:
+        return against
+    found = 'nothing up to 1,000' if power['smallest_edge_bps'] is None else f"about {power['smallest_edge_bps']:.0f}"
+    text = f" Smallest edge its test can catch: {found} bps a trade (claims {goal['claimed_edge_bps']:g})."
+    return against + text + (' Too blunt to answer that claim.' if not power['passed'] else '')
+
+
 def page(card):
     goals = card['goals']
     calibration = card['last_calibration'] or {}
@@ -104,18 +116,16 @@ def page(card):
         runs = [r for r in (goal['runs'][s] for s in ('paper_forward', 'holdout', 'in_sample')) if r]
         blocks.append({'type': 'section', 'label': f"{goal['id']} · {goal['title']}"})
         if not runs:
-            blocks.append({'type': 'text', 'md': f"{goal['hypothesis']} Not run yet."})
+            blocks.append({'type': 'text', 'md': f"{goal['hypothesis']} Not run yet.{reach(goal)}"})
             continue
         run, stats = runs[0], runs[0]['metrics']
         missed = [GATES.get(r['name'], r['name']) for r in run['gates'] if r['decides'] and not r['passed']]
         tone = {'passed': 'ok', 'failed': 'bad', 'edge_only': 'warn'}.get(goal['stage'], 'warn' if missed else 'info')
         verdict = 'trial missed its gate' if goal['status'] == 'failed_trial' else WORDS[goal['stage']]
-        years = (goal['time_to_answer'] or {}).get('years')
         text = f"{goal['hypothesis']} Trial {goal['trials']['used']} of {goal['trials']['budget']}."
         if missed and run['stage'] != 'paper_forward':
             text += f" Missed: {', '.join(missed)}."
-        if years:
-            text += f" Needs about {years:.0f} years of trades to prove its claimed edge."
+        text += reach(goal)
         blocks.append({'type': 'callout', 'tone': tone, 'title': verdict[0].upper()+verdict[1:] + (f" at {WORDS[run['stage']]}" if goal['stage'] == 'failed' else ''), 'text': text})
         rows = [[GATES[r['name']] + ('' if r['decides'] else ' (info)'), show(r, 'value'), show(r, 'required'), 'pass' if r['passed'] else 'miss']
                 for r in run['gates']+run['bars'] if r['name'] in GATES]
@@ -131,7 +141,11 @@ def page(card):
             + regime(run) + [[WORDS[r['stage']].capitalize()+' run', f"`{r['id']}`"] for r in runs]}]})
     blocks.append({'type': 'details', 'label': 'Controls and data', 'blocks': [{'type': 'kv', 'items': [
         ['No-edge strategies passing', f"{pct(calibration.get('no_edge_pass_rate'))} (2-8% is healthy)"],
+        ['No-edge strategies that buy together', f"{pct(calibration.get('synchronized_no_edge_pass_rate'))} (2-8% is healthy)"],
         ['Planted 80 bps edge found', f"{pct(calibration.get('planted_pass_rate'), 0)} (80% or more)"],
+        *[[f"Measured against {'cash' if ref == 'cash' else 'the other funds'}",
+           f"no-edge {pct(r['no_edge_pass_rate'])}, together {pct(r['synchronized_no_edge_pass_rate'])}, planted {pct(r['planted_pass_rate'], 0)}"]
+          for ref, r in (calibration.get('by_reference') or {}).items()],
         ['Snapshot', f"`{(card['last_snapshot'] or '')[:12]}`"], ['Engine', f"`{card['engine_hash'][:12]}`"]]}]})
     states = ', '.join(f"{g['id']} {'trial missed' if g['status'] == 'failed_trial' else WORDS[g['stage']]}" for g in goals)
     return states, json.dumps({'blocks': blocks})

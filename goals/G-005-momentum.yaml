@@ -9,12 +9,13 @@
 # passes (docs/desk/SPEC-power.md section 1).
 id: G-005
 title: Cross-sectional ETF momentum rotation
-hypothesis: Liquid ETFs ranked by trailing return keep winning over the following weeks; rotating an equal-sleeve book into the top three captures enough of that premium to beat matched random timing after costs and to be worth leaving SPY.
+hypothesis: Liquid ETFs ranked by trailing return keep winning over the following weeks; rotating an equal-sleeve book into the top three captures enough of that premium to beat the other funds over the same days, at random timing, after costs and to be worth leaving SPY.
 strategy: strategies/G-005-momentum.yaml
 claimed_edge_bps: 40
+measured_against: peers  # the claim is which funds (rank by trailing return), so the swing all funds share comes out (TJ 2026-12-30)
 idle: benchmark
 cost_bps: 5
 windows:
   in_sample: [2005-01-03, 2021-12-31]
   holdout: [2022-01-03, 2026-12-24]
-trial_budget: 10
+trial_budget: 3  # 10 until 2026-12-30; lowered to 3 (TJ) with the common-shift gate: a 98.3% first-stage bar instead of 99.5%
