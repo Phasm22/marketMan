@@ -122,7 +122,8 @@ def page(card):
         missed = [GATES.get(r['name'], r['name']) for r in run['gates'] if r['decides'] and not r['passed']]
         tone = {'passed': 'ok', 'failed': 'bad', 'edge_only': 'warn'}.get(goal['stage'], 'warn' if missed else 'info')
         verdict = 'trial missed its gate' if goal['status'] == 'failed_trial' else WORDS[goal['stage']]
-        text = f"{goal['hypothesis']} Trial {goal['trials']['used']} of {goal['trials']['budget']}."
+        blocks.append({'type': 'text', 'md': goal['hypothesis']})  # the callout stays one point, under the kit's word cap
+        text = f"Trial {goal['trials']['used']} of {goal['trials']['budget']}."
         if missed and run['stage'] != 'paper_forward':
             text += f" Missed: {', '.join(missed)}."
         text += reach(goal)
