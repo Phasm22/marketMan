@@ -57,8 +57,10 @@ latest_minute                         pointer to the newest sealed manifest (nex
   asks for `--chunk-days` consecutive pending days of one symbol. A response that stops early is not trusted past its
   last returned day: days before it are stored (or marked empty if the response skipped them), and the last returned
   day is kept only when it is proven whole: its last print is 15:59, or it was the only day asked for. Otherwise it is
-  re-asked, and a request that stored nothing new is followed by a one-day request for that day, so a real early
-  close (a 13:00 half-day) is accepted from a request for it alone and a truncated day never is.
+  re-asked, and a request that stored nothing new is followed by a one-day request for that day (the choice is saved
+  with the progress, so a `--max-requests 1` timer makes the same retry), so a real early close (a 13:00 half-day) is
+  accepted from a request for it alone and a multi-day response cut short never is. A one-day response is at most 390
+  rows; a row cap that small would cut every day, which the bars-per-day check (open item 3) catches.
 - **Pacing:** `PACE_SECONDS = 90` between requests: 40 an hour and at most 960 a day, under the free tier's ~50/hour
   and ~1,000/day. The last request's time is saved with the progress, so the spacing holds across runs too: a timer
   that reruns the backfill every few minutes cannot burst. The 24-symbol, ~9.4-year backfill is ~11,300 requests at 5 days each: about 12 days of wall clock.
@@ -82,6 +84,10 @@ latest_minute                         pointer to the newest sealed manifest (nex
   for every fund in the panel, so no fill, exit or benchmark parking ever prices against a forward-filled SPY.
 - **History starts when every symbol has printed.** The panel drops whole leading sessions until the session that holds
   the last symbol's first print, so nothing before a symbol's first print is ever filled backward from a later price.
+- **History ends at the calendar's end.** A sealed backfill covers every calendar day of every symbol (printed or
+  confirmed empty), so a symbol that printed nothing on the last days gets flagged sessions there, and `last_date` is
+  the calendar's last day. Whether a symbol prints later never changes an earlier window's sessions, so the full
+  manifest and a manifest cut for a power check agree bar for bar (tested).
 - **Half-days** keep 390 slots: the afternoon is flagged and flat. That keeps every session the same length, which is
   what lets the null shift by whole sessions (below). A shifted trade that sits over flagged slots earns their flat move.
   Tested (`test_the_grid_is_390_slots_and_flags_minutes_without_a_print`).

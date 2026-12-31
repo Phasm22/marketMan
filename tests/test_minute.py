@@ -220,6 +220,20 @@ def test_a_trading_day_without_prints_stays_a_flagged_session():
         minute.save({k: v for k, v in manifest.items() if k != 'calendar'})
 
 
+def test_sessions_never_depend_on_whether_a_symbol_prints_later():
+    identity, days = build(sessions=8, symbols=('AAA', 'SPY'), blank={'AAA': [3, 7]})
+    manifest = data.load(identity)
+    assert data.sessions(manifest, ['AAA', 'SPY']) == set(days) and data.last_date(manifest, ['AAA', 'SPY']) == days[-1]
+    # The trailing printless day is a flagged session, not the end of the data.
+    tail = data.panel(manifest, ['AAA'], days[0], days[-1]).frames['AAA'].loc[f'{days[7]}T09:30':]
+    assert len(tail) == M and (tail.tradable == 0).all()
+    # A manifest cut at day 4 (power checks) and the full manifest agree on every session up to day 4.
+    cut = minute.cut(manifest, {'AAA', 'SPY'}, days[3])
+    whole, short = (data.panel(m, ['AAA'], days[0], days[3]) for m in (manifest, cut))
+    assert list(whole.dates) == list(short.dates) and whole.sessions == short.sessions == 4
+    pd.testing.assert_frame_equal(whole.frames['AAA'].loc[:f'{days[3]}T15:59'], short.frames['AAA'])
+
+
 def test_a_fill_needs_a_print_in_the_fund_and_in_spy():
     identity, days = build(sessions=6, symbols=('AAA', 'SPY'), thin=.3)
     manifest = data.load(identity)
@@ -573,6 +587,20 @@ def test_backfill_trusts_a_final_day_only_when_it_is_proven_whole(monkeypatch):
     asked = [(c[1]['startDate'], c[1]['endDate']) for c in fake.calls if '/iex/' in c[0]]
     assert asked == [(days[1], days[5]), (days[5], days[5])]
     assert minute.read_shard(minute.load(done['snapshot'])['symbols']['AAA']['days'][days[5]]) == rows['AAA'][days[5]]
+
+
+def test_the_one_day_fallback_survives_a_capped_run(monkeypatch):
+    monkeypatch.setenv('TIINGO_API_KEY', 'fake-token')
+    days, rows = _rows(3, ('AAA', 'SPY'), 11, .0005, .08, (0,))  # day 1 closes at 12:59, days 2-3 print nothing
+    _daily_calendar(days)
+    fake = FakeTiingo(days, rows, empty={days[1], days[2]})
+    runs = [minute.backfill(['AAA'], days[0], days[-1], session=fake, clock=Clock(), chunk=3, max_requests=1) for _ in range(3)]
+    asked = [(c[1]['startDate'], c[1]['endDate']) for c in fake.calls if '/iex/' in c[0]]
+    assert asked == [(days[0], days[2]), (days[0], days[0]), (days[1], days[2])]  # the retry is asked alone, next run
+    assert [r['pending']['AAA'] for r in runs] == [3, 2, 0]
+    work = minute.working()['symbols']['AAA']
+    assert list(work['days']) == [days[0]] and work['empty'] == [days[1], days[2]]
+    assert minute.read_shard(work['days'][days[0]]) == rows['AAA'][days[0]]
 
 
 def test_backfill_refuses_a_requested_symbol_without_prints_and_resumes_sealing(monkeypatch, capsys):

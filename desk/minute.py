@@ -158,19 +158,23 @@ def latest():
 
 
 def sessions(manifest, symbols):
-    """Trading days of the calendar from the latest first print to the earliest last print among the symbols. A day
-    inside that span on which a symbol printed nothing stays a session (the grid flags all its slots); it is not
-    dropped, so holds, cash accrual and session counts follow the exchange calendar."""
+    """Trading days of the calendar from the latest first print among the symbols to the calendar's end. A day on
+    which a symbol printed nothing stays a session (the grid flags all its slots), at the end of the calendar too: a
+    sealed backfill covers every calendar day of every symbol (printed or confirmed empty), so the calendar is the
+    coverage, and a day's sessions never depend on whether a symbol prints later (a cut manifest agrees)."""
     spans = [manifest['symbols'][s]['days'] for s in symbols]
     if not spans or not all(spans):
         return set()
-    first, last = max(min(d) for d in spans), min(max(d) for d in spans)
-    return {d for d in manifest['calendar'] if first <= d <= last}
+    first = max(min(d) for d in spans)
+    return {d for d in manifest['calendar'] if first <= d}
 
 
 def last_date(manifest, symbols=None):
-    symbols = symbols or list(manifest['symbols'])
-    return min(max(manifest['symbols'][s]['days']) for s in symbols)
+    covered = sessions(manifest, symbols or list(manifest['symbols']))
+    if not covered:
+        from .data import DataMissing
+        raise DataMissing('minute snapshot has no session where every symbol has printed')
+    return max(covered)
 
 
 def cut(manifest, symbols, last):
@@ -353,12 +357,11 @@ def backfill(symbols, start, end, session=None, clock=time, pace=PACE_SECONDS, c
 
     for symbol in symbols:
         entry = progress['symbols'].setdefault(symbol, {'days': {}, 'empty': []})
-        narrow = False
         while True:
             pending = [d for d in calendar if d not in entry['days'] and d not in entry['empty']]
             if not pending:
                 break
-            batch = pending[:1 if narrow else chunk]
+            batch = pending[:1 if entry.get('narrow') else chunk]
             rows = request(_intraday, symbol, batch[0], batch[-1], session, token)
             if rows is None:
                 break
@@ -374,8 +377,8 @@ def backfill(symbols, start, end, session=None, clock=time, pace=PACE_SECONDS, c
                     entry.pop('actions', None)  # new days: corporate actions are fetched again at seal
                     moved = True
             entry['empty'] = sorted(set(entry['empty']))
+            entry['narrow'] = not moved  # nothing proven complete: ask the next pending day alone, in a later run too
             atomic(_working_path(), canonical(progress))
-            narrow = not moved  # nothing proven complete: ask the next pending day alone
     pending = {s: sum(d not in progress['symbols'][s]['days'] and d not in progress['symbols'][s]['empty'] for d in calendar) for s in symbols}
     output = {'requests': requests_made, 'pending': pending, 'snapshot': None}
     if any(pending.values()):
