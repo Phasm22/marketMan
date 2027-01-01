@@ -40,6 +40,9 @@ class Goal(strategy.Strict):
     # about when to hold (market timing included), peers for claims about which fund. Runs before 2026-12-30 had none
     # and are read as cash: the matched null they used compared timing inside each fund.
     measured_against: Literal['cash', 'peers'] = 'cash'
+    # The bars the goal is tested on, frozen with it: daily snapshots, or minute manifests (desk minute backfill) on a
+    # fixed 390-slot session grid. Minute goals run in the research lane only; the daily timer skips them.
+    bar_freq: Literal['daily', 'minute'] = 'daily'
     idle: Literal['cash', 'benchmark'] = 'benchmark'
     cost_bps: float = Field(default=5, ge=5, lt=10000)
     windows: Windows
@@ -80,8 +83,10 @@ def load_all(directory=None, errors=None):
 
 def config(goal):
     # `grandfathered` stays out so goal_config, run keys and old replays are unchanged by its arrival. So does
-    # `measured_against` when it is cash, which is what every run before it meant; only peers is written.
-    exclude = {'grandfathered'} | ({'measured_against'} if goal.measured_against == 'cash' else set())
+    # `measured_against` when it is cash, which is what every run before it meant; only peers is written. Likewise
+    # `bar_freq` when daily.
+    exclude = ({'grandfathered'} | ({'measured_against'} if goal.measured_against == 'cash' else set())
+               | ({'bar_freq'} if goal.bar_freq == 'daily' else set()))
     return goal.model_dump(mode='json', exclude=exclude)
 
 
@@ -140,10 +145,11 @@ def validate_fixed(goal, records):
     first = next((r for r in records if r['type'] == 'run'), None)
     if first:
         original = first['goal_config']
-        for key in ('trial_budget', 'windows', 'cost_bps', 'idle', 'claimed_edge_bps', 'giveup', 'dd_ratio', 'sibling', 'measured_against'):
+        implied = {'measured_against': 'cash', 'bar_freq': 'daily'}  # what config() leaves out
+        for key in ('trial_budget', 'windows', 'cost_bps', 'idle', 'claimed_edge_bps', 'giveup', 'dd_ratio', 'sibling', 'measured_against', 'bar_freq'):
             # A budget may shrink: trials already spent were tested at a stricter bar, so the family's lucky-pass
             # chance (the sum of the bars' alphas) stays under 5%. It may never grow.
-            now, then = config(goal).get(key, 'cash'), original.get(key, 'cash')  # 'cash' only fills measured_against
+            now, then = config(goal).get(key, implied.get(key)), original.get(key, implied.get(key))
             if key == 'trial_budget' and now < then:
                 continue
             if then != now:
@@ -193,7 +199,7 @@ def iterate(goal, path):
             raise ValueError(f'{goal.id}: draft goals pass the power gate (desk goal run) before they iterate')
         spec = strategy.load(ROOT/path)
         if not goal.grandfathered:  # a version that cannot detect the claimed edge is refused before it is registered
-            _require_power(goal, spec, data.latest(), records)
+            _require_power(goal, spec, data.latest_for(goal.bar_freq), records)
         record({'type': 'iterate', 'goal': goal.id, 'strategy_path': str(path), 'strategy_id': spec.id})
 
 
@@ -213,6 +219,8 @@ def compute(goal, spec, snapshot_id, stage, forward_start=None, reference=None, 
     key = key_for(goal, stage, spec, snapshot_id, forward_start)
     seed = int(digest(key)[:16], 16)
     snapshot = data.load(snapshot_id)
+    if data.freq(snapshot) != goal.bar_freq:
+        raise ValueError(f'{goal.id}: a {goal.bar_freq} goal cannot run on {data.freq(snapshot)} snapshot {snapshot_id}')
     start, end = (forward_start, data.last_date(snapshot, spec.symbols+['SPY'])) if stage == 'paper_forward' else getattr(goal.windows, stage)
     panel = data.panel(snapshot, spec.symbols, str(start), str(end))
     assessment = evaluate.assess(panel, spec, goal, stage, seed, reference, sibling)
@@ -255,34 +263,51 @@ def finish(payload, goal, records):
 
 
 def calibrate(snapshot_id):
-    """Run the controls on every symbol's shared history and record them for this engine."""
+    """Run the controls on every symbol's shared history and record them for this engine. A minute manifest runs the
+    minute controls, and its record says freq 'minute' (a daily record has no freq)."""
     snapshot = data.load(snapshot_id)
     symbols = sorted(set(snapshot['symbols']) - {'^IRX'})
-    first = max(snapshot['symbols'][s]['bars'][0][0] for s in symbols)
+    if data.freq(snapshot) == 'minute':
+        first = max(min(snapshot['symbols'][s]['days']) for s in symbols)
+    else:
+        first = max(snapshot['symbols'][s]['bars'][0][0] for s in symbols)
     result = evaluate.calibrate(data.panel(snapshot, symbols, first, data.last_date(snapshot)))
     return record({'type': 'calibration', 'snapshot_id': snapshot_id, 'engine_hash': engine_hash(), **result})
 
 
+def calibrations(bar_freq='daily'):
+    """This engine's calibration records at one bar frequency, oldest first."""
+    return [r['payload'] for r in ledger() if r['payload']['type'] == 'calibration' and r['payload']['engine_hash'] == engine_hash()
+            and r['payload'].get('freq', 'daily') == bar_freq]
+
+
 def calibrated():
-    return any(r['payload']['type'] == 'calibration' and r['payload']['engine_hash'] == engine_hash() for r in ledger())
+    return bool(calibrations('daily'))
 
 
 def power_key(goal, spec, snapshot_id):
     """A recorded pass qualifies only a run with the same goal, strategy, snapshot, engine, claimed edge and budget."""
     return {'goal': goal.id, 'strategy_id': spec.id, 'snapshot_id': snapshot_id, 'engine_hash': engine_hash(),
             'claimed_edge_bps': goal.claimed_edge_bps, 'trial_budget': goal.trial_budget, 'measured_against': goal.measured_against,
-            'goal_windows': config(goal)['windows']}  # the dry run and holdout projection depend on them
+            'goal_windows': config(goal)['windows'],  # the dry run and holdout projection depend on them
+            **({'bar_freq': goal.bar_freq} if goal.bar_freq != 'daily' else {})}
 
 
 def dry_run(goal, spec, snapshot_id):
     """In-sample dry run as assess() does it (cash book). Prices after the in-sample window are cut away before the
     panel is built; the holdout contributes only its session count, from the snapshot's calendar."""
     snapshot = data.load(snapshot_id)
+    if data.freq(snapshot) != goal.bar_freq:
+        raise ValueError(f'{goal.id}: a {goal.bar_freq} goal cannot run on {data.freq(snapshot)} snapshot {snapshot_id}')
     first, last = (str(d) for d in goal.windows.in_sample)
     try:
-        cut = {'symbols': {s: {k: [x for x in snapshot['symbols'][s][k] if x[0] <= last] for k in ('bars', 'dividends', 'splits')}
-                           for s in {*spec.symbols, 'SPY', '^IRX'}}}
-        days = set.intersection(*[{b[0] for b in snapshot['symbols'][s]['bars']} for s in [*spec.symbols, 'SPY']])
+        if goal.bar_freq == 'minute':
+            from . import minute
+            cut = minute.cut(snapshot, {*spec.symbols, 'SPY'}, last)
+        else:
+            cut = {'symbols': {s: {k: [x for x in snapshot['symbols'][s][k] if x[0] <= last] for k in ('bars', 'dividends', 'splits')}
+                               for s in {*spec.symbols, 'SPY', '^IRX'}}}
+        days = data.sessions(snapshot, [*spec.symbols, 'SPY'])
     except KeyError as exc:
         raise data.DataMissing(f'snapshot lacks symbol {exc}') from exc
     panel = data.panel(cut, spec.symbols, first, last)
@@ -310,7 +335,7 @@ def _power_check(goal, spec, snapshot_id):
         gate = evaluate.rejected_power(goal.claimed_edge_bps, goal.trial_budget, f'claimed edge must be positive (got {goal.claimed_edge_bps} bps)')
     else:
         panel, trades, holdout_sessions = dry_run(goal, spec, snapshot_id)
-        counts = {'trades_in_sample': len(trades), 'in_sample_sessions': len(panel.dates), 'holdout_sessions': holdout_sessions}
+        counts = {'trades_in_sample': len(trades), 'in_sample_sessions': panel.sessions, 'holdout_sessions': holdout_sessions}
         # Seeded without the snapshot: the same in-sample prices give the same answer night after night.
         seed = int(digest({k: v for k, v in key.items() if k != 'snapshot_id'})[:16], 16)
         gate = (evaluate.power(panel, trades, goal.claimed_edge_bps, goal.trial_budget, holdout_sessions, seed, against=goal.measured_against)
@@ -321,7 +346,7 @@ def _power_check(goal, spec, snapshot_id):
 def power_check(goal, snapshot_id=None):
     """Record (once per distinct inputs) the power check of the goal's selected strategy. Informational for grandfathered goals."""
     with lock(goal.id):
-        return _power_check(goal, selected(goal, history(goal.id)), snapshot_id or data.latest())
+        return _power_check(goal, selected(goal, history(goal.id)), snapshot_id or data.latest_for(goal.bar_freq))
 
 
 def _require_power(goal, spec, snapshot_id, records):
@@ -340,9 +365,10 @@ def run_goal(goal, snapshot_id=None, _locked=False):
             return run_goal(goal, snapshot_id, True)
     records = history(goal.id)
     validate_fixed(goal, records)
-    calibrations = [r['payload'] for r in ledger() if r['payload']['type'] == 'calibration' and r['payload']['engine_hash'] == engine_hash()]
-    if not calibrations or not calibrations[-1]['passed']:
-        raise ValueError('controls have not passed on this engine; run desk calibrate (no verdict counts until they do)')
+    passed = calibrations(goal.bar_freq)
+    if not passed or not passed[-1]['passed']:
+        which, command = ('minute ', 'desk calibrate --minute') if goal.bar_freq == 'minute' else ('', 'desk calibrate')
+        raise ValueError(f'{which}controls have not passed on this engine; run {command} (no verdict counts until they do)')
     stage, status = current(goal, records)
     if stage == 'retired':
         raise ValueError(f'{goal.id}: retired')
@@ -355,14 +381,13 @@ def run_goal(goal, snapshot_id=None, _locked=False):
         raise ValueError(f'{goal.id}: trial budget spent')
     if stage == 'holdout' and spec.id not in holdouts(records) and len(holdouts(records)) >= 3:
         raise ValueError(f'{goal.id}: holdout look budget spent (3)')
-    snapshot_id = snapshot_id or data.latest()
+    snapshot_id = snapshot_id or data.latest_for(goal.bar_freq)
     if not goal.grandfathered and stage == 'in_sample' and spec.id not in trials(records):
         _require_power(goal, spec, snapshot_id, records)  # every new trial, not only the first
     previous = next((r for r in reversed(records) if r['type'] in ('run', 'reuse')), None)
     forward_start = previous.get('forward_start') if stage == 'paper_forward' else None
     if stage == 'paper_forward' and previous['stage'] == 'holdout':
-        raw = data.load(snapshot_id)['symbols']
-        sessions = set.intersection(*[{b[0] for b in raw[s]['bars']} for s in spec.symbols+['SPY']])
+        sessions = data.sessions(data.load(snapshot_id), spec.symbols+['SPY'])
         future = sorted(d for d in sessions if d >= forward_start)
         if not future:
             raise data.DataMissing('no new session after forward start')

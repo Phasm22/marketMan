@@ -5,7 +5,8 @@ import pandas as pd
 from . import engine
 
 
-def metrics(equity, rf, trades=(), held=None):
+def metrics(equity, rf, trades=(), held=None, per_year=252):
+    """Bar-level statistics; `per_year` (bars a year) annualizes CAGR and Sharpe only: 252 daily, 252 x 390 minute."""
     values = np.asarray(equity, float)
     if not len(values) or np.any(values <= 0) or not np.all(np.isfinite(values)):
         raise ValueError('equity must be finite and positive')
@@ -14,8 +15,8 @@ def metrics(equity, rf, trades=(), held=None):
     std = excess.std(ddof=0)
     closed = np.array([t['net_return'] for t in trades if t['exit_date'] is not None])
     wins, losses = closed[closed > 0], closed[closed < 0]
-    return {'total': float(values[-1] - 1), 'cagr': float(values[-1] ** (252 / len(values)) - 1),
-            'sharpe': float(excess.mean() / std * np.sqrt(252)) if std > 1e-15 else 0.,
+    return {'total': float(values[-1] - 1), 'cagr': float(values[-1] ** (per_year / len(values)) - 1),
+            'sharpe': float(excess.mean() / std * np.sqrt(per_year)) if std > 1e-15 else 0.,
             'max_drawdown': float(np.max(1 - np.r_[1., values] / np.maximum.accumulate(np.r_[1., values]))),
             'exposure': float(np.mean(held)) if held is not None else 1., 'trades': len(closed),
             'win_rate': float(np.mean(closed > 0)) if len(closed) else None,
@@ -56,15 +57,25 @@ class Book:
     peers: the other funds' mean log move. The swing the funds share cancels, so only picking one fund over the others
         is tested; it is blind to timing they share (a market-wide dip buy cancels to zero). For claims about which fund.
 
-    `cost` is the engine's own net-minus-gross, so a shifted trade pays exactly what the traded one paid."""
+    `cost` is the engine's own net-minus-gross, so a shifted trade pays exactly what the traded one paid.
 
-    def __init__(self, panel, trades, against='cash'):
+    Positions are bars; `m` bars make a session (1 daily, 390 on the minute grid). Callers shift and window in whole
+    sessions (multiples of m), so a shifted minute trade keeps its time of day and wraps at a session boundary.
+    `prices` is `Book.prices(panel)`, for callers that build many books on one panel (the controls)."""
+
+    @staticmethod
+    def prices(panel):
         index = {d: i for i, d in enumerate(panel.dates)}
         names = list(panel.frames)
+        L = np.array([np.log(np.r_[df.loc[panel.dates].open.to_numpy(), df.loc[panel.dates].close.iloc[-1]]) for df in panel.frames.values()])
+        return index, names, L, L.sum(axis=0), np.r_[0., np.cumsum(np.log1p(panel.rf.loc[panel.dates].to_numpy()))]
+
+    def __init__(self, panel, trades, against='cash', prices=None):
+        index, names, self.L, self.S, self.R = prices or self.prices(panel)
         self.T, self.n = len(panel.dates), len(names)
-        self.L = np.array([np.log(np.r_[df.loc[panel.dates].open.to_numpy(), df.loc[panel.dates].close.iloc[-1]]) for df in panel.frames.values()])
-        self.S = self.L.sum(axis=0)
-        self.R = np.r_[0., np.cumsum(np.log1p(panel.rf.loc[panel.dates].to_numpy()))]
+        self.m = getattr(panel, 'bars_per_session', 1)
+        if self.T % self.m:
+            raise ValueError(f'{self.T} bars do not make whole sessions of {self.m}')
         self.fund = np.array([names.index(t['symbol']) for t in trades], dtype=int)
         self.a = np.array([index[t['entry_date']] for t in trades], dtype=int)
         self.end = np.array([self.T if t['exit_date'] is None else index[t['exit_date']] for t in trades], dtype=int)
@@ -110,7 +121,7 @@ class Book:
         return out, int(inside.sum())
 
 
-def null(panel, result, count=None, seed=0, cost_bps=5, against='cash'):
+def null(panel, result, count=None, seed=0, cost_bps=5, against='cash', prices=None):
     """The common-shift null. Move the whole schedule by one offset, every fund together, so trades that bunched on the
     same days stay bunched and only their alignment with the signal is lost; the percentile is the share of shifts the
     traded book's mean trade excess beats. Every shift of at least MIN_SHIFT sessions either way is used; `count`, when
@@ -121,13 +132,14 @@ def null(panel, result, count=None, seed=0, cost_bps=5, against='cash'):
     schedules passed its 99.5% bar 11-17% of the time instead of 0.5%."""
     if not result.trades:
         return {'percentile': None, 'reason': 'zero trades', 'count': 0}
-    book = Book(panel, result.trades, against)
-    shifts = np.arange(MIN_SHIFT, book.T - MIN_SHIFT + 1)
+    book = Book(panel, result.trades, against, prices)
+    sessions = book.T // book.m
+    shifts = np.arange(MIN_SHIFT, sessions - MIN_SHIFT + 1)
     if len(shifts) < 20:
-        return {'percentile': None, 'reason': f'window too short to shift ({book.T} sessions)', 'count': 0}
+        return {'percentile': None, 'reason': f'window too short to shift ({sessions} sessions)', 'count': 0}
     if count and count < len(shifts):
         shifts = np.sort(np.random.default_rng(seed).choice(shifts, count, replace=False))
-    values, _ = book.shifted(0, book.T, shifts)
+    values, _ = book.shifted(0, book.T, shifts * book.m)
     observed = float(book.observed().mean())
     return {'percentile': float(np.mean(values < observed)), 'reason': None, 'count': int(len(shifts)), 'method': 'common_shift',
             'min_shift': MIN_SHIFT, 'statistic': book.statistic, 'observed_bps': observed * 1e4, 'null_median_bps': float(np.median(values)) * 1e4}
@@ -148,9 +160,11 @@ def power(panel, trades, edge_bps, trial_budget, holdout_sessions, seed, sims=PO
     in_sample: the whole window at 1 - 0.05/trial_budget. holdout: windows as long as the holdout, drawn inside the
     in-sample window (holdout prices are never read), at 95%. Each window reports its trades (holdout: the in-sample rate
     times its length), power at the claimed edge, the smallest edge on EDGES_BPS found 80% of the time (None: not even
-    the largest), and the false-pass rate; it is ok with power >= 80% and at least MIN_TRADES trades."""
+    the largest), and the false-pass rate; it is ok with power >= 80% and at least MIN_TRADES trades.
+
+    Windows, offsets and `holdout_sessions` count sessions at either frequency; positions inside are bars (x m)."""
     book, rng = Book(panel, trades, against), np.random.default_rng(seed)
-    T, edges = book.T, np.array([0., *EDGES_BPS, edge_bps])
+    T, m, edges = book.T // book.m, book.m, np.array([0., *EDGES_BPS, edge_bps])
     windows = {}
     for name, length, bar in (('in_sample', T, 1 - .05/trial_budget), ('holdout', min(holdout_sessions, T), .95)):
         expected = float(len(trades)) if name == 'in_sample' else float(len(trades) * holdout_sessions / T) if T else 0.
@@ -160,10 +174,10 @@ def power(panel, trades, edge_bps, trial_budget, holdout_sessions, seed, sims=PO
             for _ in range(sims):
                 lo = 0 if length == T else int(rng.integers(0, T - length + 1))
                 k0 = int(rng.integers(0, length))
-                base, inside = book.shifted(lo, lo + length, [k0])
+                base, inside = book.shifted(lo*m, (lo + length)*m, [k0*m])
                 if not inside:
                     continue
-                values, _ = book.shifted(lo, lo + length, (k0 + rng.choice(pool, draws)) % length)
+                values, _ = book.shifted(lo*m, (lo + length)*m, (k0 + rng.choice(pool, draws)) % length * m)
                 share = np.searchsorted(np.sort(values), base[0] + np.log1p(edges / 1e4), side='left') / draws
                 hits += share > bar
         rates = hits / sims
@@ -247,9 +261,9 @@ def row(name, value, required, passed, decides=True):
 def assess(panel, strategy, goal, stage, seed, reference=None, sibling=None):
     cash = engine.run(panel, strategy, goal.cost_bps, 'cash')
     result = cash if goal.idle == 'cash' else engine.run(panel, strategy, goal.cost_bps, goal.idle)
-    rf = panel.rf.loc[panel.dates]
-    stats = metrics(result.equity, rf, result.trades, result.held)
-    baseline = metrics(engine.benchmark(panel), rf)
+    rf, per_year = panel.rf.loc[panel.dates], panel.per_year
+    stats = metrics(result.equity, rf, result.trades, result.held, per_year)
+    baseline = metrics(engine.benchmark(panel), rf, per_year=per_year)
     excess = trade_excess(panel, cash.trades, goal.measured_against)
     sd = float(excess.std(ddof=0)) if len(excess) else None
     if stage != 'paper_forward':
@@ -262,7 +276,7 @@ def assess(panel, strategy, goal, stage, seed, reference=None, sibling=None):
         ref = reference or {}
         limit = ((ref.get('excess_mean') or 0) - 1.645 * (ref.get('excess_sd') or 0) / np.sqrt(max(1, len(excess))))
         kill = stats['max_drawdown'] > max(.05, 1.5*baseline['max_drawdown'])
-        gates = [row('sessions', len(panel.dates), 60, len(panel.dates) >= 60),
+        gates = [row('sessions', panel.sessions, 60, panel.sessions >= 60),
                  row('closed_trades', len(excess), 30, len(excess) >= 30),
                  row('mean_trade_excess', float(excess.mean()) if len(excess) else None, float(limit), len(excess) > 0 and excess.mean() >= limit),
                  row('kill_switch', kill, False, not kill), row('signal_drift', False, False, True)]
@@ -286,16 +300,22 @@ def assess(panel, strategy, goal, stage, seed, reference=None, sibling=None):
         for bar in bars:
             bar['decides'] = False
     exposure = stats['exposure']
-    matched_hold = metrics(engine.benchmark(panel)*exposure + np.cumprod(1+rf.to_numpy())*(1-exposure), rf)
+    matched_hold = metrics(engine.benchmark(panel)*exposure + np.cumprod(1+rf.to_numpy())*(1-exposure), rf, per_year=per_year)
     bars += [row('win_rate', stats['win_rate'], None, True, False), row('payoff', stats['payoff'], None, True, False),
              row('exposure_matched_hold', matched_hold['total'], None, True, False)]
     indices = np.unique(np.linspace(0, len(panel.dates)-1, min(200, len(panel.dates)), dtype=int))
     spy = engine.benchmark(panel)
-    return {'metrics': stats, 'benchmark': baseline, 'cash_metrics': metrics(cash.equity, rf, cash.trades, cash.held), 'exposure_matched_hold': matched_hold,
+    return {'metrics': stats, 'benchmark': baseline, 'cash_metrics': metrics(cash.equity, rf, cash.trades, cash.held, per_year), 'exposure_matched_hold': matched_hold,
             'null': matched, 'gates': gates, 'bars': bars, 'regime': regime(panel, cash.trades, seed, against=goal.measured_against),
             'excess_mean': float(excess.mean()) if len(excess) else None, 'excess_sd': sd,
-            'trades': result.trades, 'sessions': len(panel.dates),
+            'trades': result.trades, 'sessions': panel.sessions,
             'equity': [{'date': panel.dates[i], 'strategy': float(result.equity.iloc[i]), 'spy': float(spy.iloc[i])} for i in indices]}
+
+
+CONTROLS = {  # per bar frequency: signal-free trades a fund makes per session, bars each trade holds, planted edge a trade
+    'daily': {'per_session': 8.4/252, 'hold': 4, 'planted': .008},
+    'minute': {'per_session': 1., 'hold': 60, 'planted': .001},
+}
 
 
 def calibrate(panel, seed=1827):
@@ -305,32 +325,58 @@ def calibrate(panel, seed=1827):
     trade kept by each fund with probability 0.7, the bunching that fooled the old matched null. Planted: independent
     calendars plus 80 bps a trade, which the gate must find. Signal-free ones must pass 2-8% of the time. Every control
     runs under both references a goal can declare (cash, and peers when the panel has two funds or more); the top-level
-    rates are the worst of them."""
+    rates are the worst of them.
+
+    Minute panels (bars_per_session > 1) run the same three controls on minute positions with session-aligned shifts:
+    about one trade a session per fund, held an hour, planted edge 10 bps a trade (CONTROLS); each calendar's fills are
+    moved to the fund's next printed slot, as the engine fills, and the result says freq 'minute'."""
     rng = np.random.default_rng(seed)
     T, rates = len(panel.dates), []
+    m = getattr(panel, 'bars_per_session', 1)
+    freq = 'daily' if m == 1 else 'minute'
+    control = CONTROLS[freq]
+    nexts = {symbol: engine.tradable_from(panel, symbol) for symbol in panel.frames} if m > 1 else {}
 
     def calendar():
-        n = int(rng.poisson(8.4*T/252))
-        if n*5-1 > T:
+        if m == 1:
+            n = int(rng.poisson(8.4*T/252))
+        else:
+            n = int(rng.poisson(control['per_session'] * T / m))
+        if n*(control['hold']+1)-1 > T:
             raise ValueError('calibration panel too short or dense')
-        a, b = placements([4]*n, T, 1, rng)
+        a, b = placements([control['hold']]*n, T, 1, rng)
         return [(int(x), int(y) if y < T else None) for x, y in zip(a[0], b[0])]
 
-    independent = lambda: {symbol: calendar() for symbol in panel.frames}
+    def tradable(symbol, trades):
+        """Each fill moved to the fund's next printed slot; a trade that collapses or meets the previous one is dropped."""
+        if nexts.get(symbol) is None:
+            return trades
+        out, last = [], -1
+        for a, b in trades:
+            a = int(nexts[symbol][a])
+            b = None if b is None or nexts[symbol][b] >= T else int(nexts[symbol][b])
+            if a >= T or a <= last or (b is not None and b <= a):
+                continue
+            out.append((a, b))
+            last = T if b is None else b
+        return out
+
+    independent = lambda: {symbol: tradable(symbol, calendar()) for symbol in panel.frames}
 
     def synchronized():
         shared = calendar()
-        return {symbol: [t for t in shared if rng.random() < .7] for symbol in panel.frames}
+        return {symbol: tradable(symbol, [t for t in shared if rng.random() < .7]) for symbol in panel.frames}
 
+    prices = Book.prices(panel)
     references = ('cash', 'peers') if len(panel.frames) > 1 else ('cash',)
     by_reference = {}
     for against in references:
         rates = []
-        for make, alpha, count in ((independent, 0., 400), (synchronized, 0., 400), (independent, .008, 200)):
+        for make, alpha, count in ((independent, 0., 400), (synchronized, 0., 400), (independent, control['planted'], 200)):
             passes = []
             for _ in range(count):
                 result = engine.simulate(panel, make(), 5, 'cash', alpha)
-                matched = null(panel, result, 400, int(rng.integers(2**32)), 5, against)
+                matched = null(panel, result, 400, int(rng.integers(2**32)), 5, against, prices)
                 passes.append(matched['percentile'] is not None and matched['percentile'] > .95)
             rates.append(float(np.mean(passes)))
         by_reference[against] = {'no_edge_pass_rate': rates[0], 'synchronized_no_edge_pass_rate': rates[1], 'planted_pass_rate': rates[2],
@@ -339,11 +385,14 @@ def calibrate(panel, seed=1827):
     rates = [off('no_edge_pass_rate'), off('synchronized_no_edge_pass_rate'), min(r['planted_pass_rate'] for r in by_reference.values())]
     spy = panel.spy.loc[panel.dates]
     from .data import Panel
-    spy_panel = Panel({'SPY': panel.spy}, panel.spy, panel.rf, panel.dates)
+    spy_panel = Panel({'SPY': panel.spy}, panel.spy, panel.rf, panel.dates, panel.per_year, m)
     buy_hold = engine.simulate(spy_panel, {'SPY': [(0, None)]}, cost_bps=0)
-    bh_cagr = metrics(buy_hold.equity, panel.rf.loc[panel.dates])['cagr']
-    benchmark_cagr = metrics(engine.benchmark(panel), panel.rf.loc[panel.dates])['cagr']
+    bh_cagr = metrics(buy_hold.equity, panel.rf.loc[panel.dates], per_year=panel.per_year)['cagr']
+    benchmark_cagr = metrics(engine.benchmark(panel), panel.rf.loc[panel.dates], per_year=panel.per_year)['cagr']
     difference = abs(float(bh_cagr)-benchmark_cagr)
     passed = all(r['passed'] for r in by_reference.values()) and difference <= .001
-    return {'passed': passed, 'no_edge_pass_rate': rates[0], 'synchronized_no_edge_pass_rate': rates[1], 'planted_pass_rate': rates[2],
-            'by_reference': by_reference, 'buy_hold_cagr_difference': difference, 'seed': seed}
+    out = {'passed': passed, 'no_edge_pass_rate': rates[0], 'synchronized_no_edge_pass_rate': rates[1], 'planted_pass_rate': rates[2],
+           'by_reference': by_reference, 'buy_hold_cagr_difference': difference, 'seed': seed}
+    if m > 1:
+        out.update(freq=freq, controls=control, sessions=T // m)
+    return out

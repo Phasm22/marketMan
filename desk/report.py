@@ -46,11 +46,13 @@ def scorecard(directory=None):
                       'trials': {'used': len(goals.trials(records)), 'budget': goal.trial_budget},
                       'holdout_looks': len(goals.holdouts(records)), 'runs': runs,
                       'claimed_edge_bps': goal.claimed_edge_bps, 'measured_against': goal.measured_against, 'grandfathered': goal.grandfathered,
-                      'power': power(check), 'flags': ['UNDERPOWERED'] if goal.grandfathered or (check and not check['passed']) else []})
+                      'power': power(check), 'flags': ['UNDERPOWERED'] if goal.grandfathered or (check and not check['passed']) else [],
+                      **({'bar_freq': goal.bar_freq} if goal.bar_freq != 'daily' else {})})
     # Count all recorded goals, including ones no longer in the goals directory.
     trial_pairs = {(r['goal'], r['strategy_id']): r['goal_config']['trial_budget'] for r in all_records if r['type'] == 'run' and r['stage'] == 'in_sample'}
     looks = {(r['goal'], r['strategy_id']) for r in all_records if r['type'] == 'run' and r['stage'] == 'holdout'}
-    calibrations = [r for r in all_records if r['type'] == 'calibration']
+    # Daily controls only: a minute calibration (freq 'minute') covers minute goals, which run outside the daily timer.
+    calibrations = [r for r in all_records if r['type'] == 'calibration' and r.get('freq', 'daily') == 'daily']
     current_calibration = next((r for r in reversed(calibrations) if r['engine_hash'] == goals.engine_hash()), None)
     return {'goals': cards, 'verdicts_valid': bool(current_calibration and current_calibration['passed']), 'holdout_looks': len(looks), 'expected_lucky_passes': sum(.05/b for b in trial_pairs.values()),
             'last_calibration': calibrations[-1] if calibrations else None,

@@ -80,14 +80,18 @@ def daily(directory=None, jobs=1, snapshot_id=None):
     errors = []
     all_goals = goals.load_all(directory, errors)
     count = len(all_goals) + len(errors)
-    symbols, eligible = {'SPY'}, []
+    symbols, eligible, minute_goals = {'SPY'}, [], []
     for goal in all_goals:
+        if goal.bar_freq == 'minute':
+            minute_goals.append({'goal': goal.id, 'label': 'minute bars',
+                                 'message': 'minute-bar goal: runs in the research lane (desk goal run), not the daily timer'})
+            continue
         try:
             symbols.update(goals.selected(goal, goals.history(goal.id)).symbols)
             eligible.append(goal)
         except Exception as exc:
             errors.append({'goal': goal.id, 'message': str(exc), 'code': 1})
-    summary = {'snapshot': snapshot_id, 'session': None, 'goals': count, 'transitions': [], 'errors': errors, 'skipped': []}
+    summary = {'snapshot': snapshot_id, 'session': None, 'goals': count, 'transitions': [], 'errors': errors, 'skipped': minute_goals}
     try:
         previous = data.load(data.latest()) if list((state()/'snapshots').glob('*.json.gz')) else None
         snapshot_id = snapshot_id or data.save(data.fetch(symbols))
